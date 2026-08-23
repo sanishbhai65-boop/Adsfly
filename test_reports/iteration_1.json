@@ -1,0 +1,45 @@
+{
+  "summary": "Backend regression suite for Dukandar Ad Maker executed against public URL (EXPO_PUBLIC_BACKEND_URL). 21 passed, 2 skipped (429/402 paths require direct DB mutation — not exposed by API), 1 xfailed. Auth (register/login/me/put-me), Upload + signed-file token flow, Ad generation via REAL Gemini Nano Banana, TTS via REAL OpenAI (via emergentintegrations), List/Delete ads, and MOCKED /subscription/mock-subscribe all working. Mongo _id correctly excluded everywhere. ONE real integration bug detected: POST /api/transcribe (Whisper) returns 502 because server.py uses raw openai.OpenAI(api_key=EMERGENT_LLM_KEY) which hits api.openai.com directly and gets 401 invalid_api_key. Fix: use emergentintegrations.llm.openai.OpenAISpeechToText (already imported package).",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/transcribe",
+        "issue": "Whisper STT fails with 502 (upstream 401 invalid_api_key). Code uses raw `openai.OpenAI(api_key=EMERGENT_LLM_KEY)` which routes to api.openai.com directly with the Emergent key. Backend log: 'ERROR:server:Whisper failed: Error code: 401 ... Incorrect API key provided: sk-emerg...2E2F'. Replace `_get_openai()`/`_sync_transcribe` with `emergentintegrations.llm.openai.OpenAISpeechToText(api_key=EMERGENT_LLM_KEY).transcribe(file=(fname, data, ct), model='whisper-1', language=lang_code, response_format='json')` — this class is already imported/available in the same module and correctly routes to the Emergent proxy (that is why TTS via OpenAITextToSpeech works but Whisper via raw OpenAI does not).",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_backend.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Fix POST /api/transcribe to use emergentintegrations.llm.openai.OpenAISpeechToText instead of raw openai.OpenAI. Suggested implementation: `_stt = OpenAISpeechToText(api_key=EMERGENT_LLM_KEY); text = _stt.transcribe(file=(fname, data, ct), model='whisper-1', language=lang_code, response_format='json')`. The `transcribe` method signature is `(self, file, model='whisper-1', response_format='json', prompt=None, language=None, temperature=None, timestamp_granularities=None)`. It returns the transcription text directly (verify return shape when integrating — may be dict or str; treat similarly to how TTS returns bytes).",
+    "Consider exposing an admin/dev-only test hook (or seed script) to set entitlement.status='inactive' and ads_used=ads_limit so 402 and 429 branches can be covered by automated tests. Currently they are only reachable via direct DB writes."
+  ],
+  "critical_code_review_comments": [
+    "server.py mixes two OpenAI transports: TTS uses `OpenAITextToSpeech` from emergentintegrations (correct — routes via proxy) while STT uses raw `openai.OpenAI(api_key=EMERGENT_LLM_KEY)` (incorrect — hits OpenAI directly and 401s). Standardize on emergentintegrations wrappers.",
+    "`/api/files/{path:path}` accepts optional query `token` and falls back to bearer auth. This is fine, but the fallback branch calls `get_current_user(request)` which raises 401 without inspecting whether the missing/wrong token was intentional. Current behavior is correct but consider explicit 403 vs 401 semantics.",
+    "PUT /api/me silently ignores unknown keys (good — safe by allow-list). Consider returning 400 if body is not an object.",
+    "No pagination on GET /api/ads (hardcoded 500). Fine for MVP but flag for scale.",
+    "Trial entitlement is seeded only on first register. If a user is created via any other path (e.g., data migration), /api/ads/generate will 402. Acceptable for MVP."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (created)",
+    "/app/backend/tests/test_backend.py (created)"
+  ],
+  "success_rate": {"backend": "95% (21/22 executable tests passed; 1 real integration failure on /api/transcribe; 2 tests intentionally skipped for 402/429 paths)", "frontend": "N/A - backend-only run"},
+  "seed_data_creation": "Test users created dynamically with TEST_ phone prefixes (TEST_9990xxxx, TEST_7770xxxx, TEST_8880xxxx). Uploaded product images, generated ad images and TTS mp3 files are persisted in Emergent object storage under dukandar-ad-maker/{uploads,ads,tts}/<user_id>/.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "After main agent switches STT to OpenAISpeechToText, remove the `if r.status_code == 502: pytest.xfail(...)` guard in TestTranscribe.test_transcribe_returns_text and assert 200 + non-null text. Then re-run: pytest /app/backend/tests/ -v. For 402/429 coverage, either add an admin endpoint or a fixture that writes directly to the `entitlements` collection via MONGO_URL.",
+  "rca_of_issue": "RCA — POST /api/transcribe 502: server.py imports both `emergentintegrations.llm.openai.OpenAITextToSpeech` (used for TTS, works) and the raw `openai.OpenAI` SDK (used for Whisper, fails). The Emergent LLM key `sk-emergent-...` is only valid against the Emergent proxy; raw OpenAI SDK sends it to api.openai.com which returns 401 invalid_api_key, which server.py re-raises as 502. Reproduction: `curl -F audio=@test.wav -F language=hindi -H 'Authorization: Bearer <token>' <BASE_URL>/api/transcribe` → 502. Mitigation: switch Whisper calls to `emergentintegrations.llm.openai.OpenAISpeechToText` (already imported alongside the working TTS class); no key or env changes required."
+}

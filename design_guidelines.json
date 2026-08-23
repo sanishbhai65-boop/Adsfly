@@ -1,0 +1,145 @@
+{
+  "app_name": "Dukandar Ad Maker",
+  "personality": "4 Tactile / Playful",
+  "personality_one_liner": "A bold, friendly, and touchable interface designed for Indian shopkeepers, using chunky targets and warm festive colors to build trust and simplify ad creation.",
+  "color": {
+    "surface": "#FAFAF5",
+    "onSurface": "#1A1A1A",
+    "surfaceSecondary": "#FFFFFF",
+    "onSurfaceSecondary": "#1A1A1A",
+    "surfaceTertiary": "#F0EBE1",
+    "onSurfaceTertiary": "#1A1A1A",
+    "surfaceInverse": "#1A1A1A",
+    "onSurfaceInverse": "#FFFFFF",
+    "brand": "#E85D04",
+    "brandPrimary": "#E85D04",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#9D0208",
+    "onBrandSecondary": "#FFFFFF",
+    "brandTertiary": "#FFBA08",
+    "onBrandTertiary": "#1A1A1A",
+    "success": "#2D6A4F",
+    "onSuccess": "#FFFFFF",
+    "warning": "#F48C06",
+    "onWarning": "#1A1A1A",
+    "error": "#D00000",
+    "onError": "#FFFFFF",
+    "info": "#E85D04",
+    "onInfo": "#FFFFFF",
+    "border": "#E0DCD3",
+    "borderStrong": "#CFC8B8",
+    "divider": "#E0DCD3"
+  },
+  "typography": {
+    "displayFontFamily": "Plus Jakarta Sans",
+    "textFontFamily": "Plus Jakarta Sans",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Generous spacing to accommodate larger touch targets for non-tech savvy users. Avoid cramped layouts.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "2",
+  "navigation": "bottom_tabs",
+  "icon_set": "Ionicons",
+  "glassmorphism": {
+    "enabled": false,
+    "do's": [],
+    "dont's": ["Avoid glassmorphism as it may reduce contrast and readability for the target audience. Stick to solid, high-contrast surfaces."]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Home (Naya Ad Banao)",
+      "purpose": "Primary flow for creating a new ad video by uploading product photos and selecting details.",
+      "states": {
+        "loading": "Centered prominent spinner with 'Ad ban raha hai...' text.",
+        "empty": "N/A",
+        "error": "Full screen error with 'Kuch galat ho gaya' and a large Retry button."
+      },
+      "layout": "Header with shop name. Sticky Bottom CTA 'Ad Video Banao'. Scrollable content: A large 'Naya Ad Banao' banner. A prominent Voice Command card (mic icon, 'Bol ke banayein'). A chunky card for Photo Upload ('Kapde ki Photo Upload Karo' with Camera/Gallery icons). Below it, expandable sections or chunky cards for Category, Fabric, and Size selection using oversized pill chips for easy tapping."
+    },
+    {
+      "name": "My Ads (Mere Ads)",
+      "purpose": "Gallery of previously generated AI model videos ready for sharing.",
+      "states": {
+        "loading": "Skeleton loaders for video cards.",
+        "empty": "Illustration of a shop with text 'Abhi tak koi ad nahi banaya' and CTA to 'Naya Ad Banao'.",
+        "error": "Error message with Retry button."
+      },
+      "layout": "List of large cards. Each card contains a video thumbnail/preview (using the hero_model image), creation date, and a massive full-width 'WhatsApp par Share karein' button in success (Emerald Green) color."
+    },
+    {
+      "name": "Subscription (Plan)",
+      "purpose": "Manage the monthly subscription and view usage limits.",
+      "states": {
+        "loading": "Spinner.",
+        "empty": "N/A",
+        "error": "Error message with Retry button."
+      },
+      "layout": "Top section showing current active plan '₹2000/month Starter' with a large progress indicator showing ads generated this month vs limit. Chunky cards below for upgrading or renewing the plan, highlighting benefits like 'Unlimited Ads'."
+    },
+    {
+      "name": "Profile",
+      "purpose": "Manage shop details and app preferences.",
+      "states": {
+        "loading": "Spinner.",
+        "empty": "N/A",
+        "error": "Error message with Retry button."
+      },
+      "layout": "List of settings items using 'surfaceSecondary' cards. Prominent section for 'Voiceover Language' (Hindi, Urdu, English) using segmented controls or large chips. Shop Details input form, and a 'Log Out' button at the bottom."
+    }
+  ],
+  "images": {
+    "hero_model": {
+      "url": "https://images.unsplash.com/photo-1631005436794-ccaa79de61ba?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODh8MHwxfHNlYXJjaHwyfHxJbmRpYW4lMjBmYXNoaW9uJTIwbW9kZWwlMjB0cmFkaXRpb25hbCUyMGNsb3RoZXN8ZW58MHx8fHwxNzg3NDc5Mjg0fDA&ixlib=rb-4.1.0&q=85",
+      "alt": "Indian fashion model in traditional clothes"
+    },
+    "shop_interior": {
+      "url": "https://images.pexels.com/photos/33276443/pexels-photo-33276443.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "alt": "Vibrant clothing store interior"
+    },
+    "folded_clothes": {
+      "url": "https://images.pexels.com/photos/3998648/pexels-photo-3998648.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "alt": "Neatly arranged casual clothes"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Use 'Plus Jakarta Sans' for all text to ensure high legibility for non-tech users.",
+    "Prioritize large, chunky touch targets (minimum 48pt) for all interactive elements like buttons, chips, and upload areas.",
+    "Use Hinglish/Hindi labels prominently (e.g., 'Naya Ad Banao', 'WhatsApp par Share karein') alongside English icons.",
+    "The Home screen must feature a sticky bottom CTA for generating the video, ensuring the user doesn't have to scroll to find the main action.",
+    "The voice command feature ('Bol ke banayein') should be highly visible, utilizing a large microphone icon and possibly the 'brandTertiary' (Marigold) color to draw attention.",
+    "Avoid glassmorphism and subtle gradients; stick to solid colors with clear shadow elevation (shadow_tier 2) to distinguish cards from the background.",
+    "Ensure the 'Share to WhatsApp' button in the 'My Ads' screen uses the 'success' color (Emerald Green) to leverage existing user conditioning for WhatsApp sharing."
+  ]
+}

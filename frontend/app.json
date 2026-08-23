@@ -1,0 +1,63 @@
+{
+  "expo": {
+    "name": "Dukandar Ad Maker",
+    "slug": "frontend",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "dukandaradmaker",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.emergent.clothingadcreator.ruvfs9",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture your product photos for AI ads",
+        "NSPhotoLibraryUsageDescription": "Choose product photos from your gallery",
+        "NSMicrophoneUsageDescription": "Record voice commands and taglines"
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/adaptive-icon.png",
+        "backgroundColor": "#E85D04"
+      },
+      "edgeToEdgeEnabled": true,
+      "package": "com.emergent.clothingadcreator.ruvfs9",
+      "permissions": [
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "RECORD_AUDIO",
+        "MODIFY_AUDIO_SETTINGS"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-audio",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose product photos from your gallery",
+          "cameraPermission": "Capture product photos for AI ads"
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/images/splash-image.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#E85D04"
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
