@@ -472,6 +472,71 @@ async def transcribe(
 
 # ------------------ Voice: TTS ------------------
 
+def _tts_natural_instructions(language: str) -> str:
+    """Voice-style instructions for gpt-4o-mini-tts (like ElevenLabs style controls)."""
+    lang = (language or "hindi").lower()
+    if lang == "urdu":
+        return (
+            "Speak as a warm, cultured Indian/Pakistani TV anchor in soft Urdu. "
+            "Slow, poetic pacing with gentle emphasis on key product words. "
+            "Add subtle natural breathing between clauses and a light, inviting tone. "
+            "Sound like a real premium clothing brand voiceover — never robotic. "
+            "Include micro-pauses (about 300ms) after commas and 500ms after full stops."
+        )
+    if lang == "english":
+        return (
+            "Speak as a friendly, upbeat Indian TV commercial anchor in clear English with a "
+            "subtle Indian accent. Confident, warm and inviting delivery with natural rhythm. "
+            "Add slight breath before offer/price lines for a premium TV-ad feel. "
+            "Emphasize product name and price. Micro-pauses at commas, 500ms at full stops. "
+            "Sound completely human — no robotic monotone."
+        )
+    # Hindi / Hinglish default
+    return (
+        "Speak as a warm, cheerful young Indian TV commercial anchor speaking natural Hindi "
+        "with occasional English words (Hinglish). Tone should be inviting, festive and "
+        "genuinely excited — like a Manyavar or FabIndia TV ad. "
+        "Add real human breathing between sentences, playful emphasis on 'sirf', 'aaj', "
+        "and price/offer words. Slow slightly on the shop name and product name for premium feel. "
+        "Insert micro-pauses (~300ms) at commas, ~600ms at full stops. Never sound robotic — "
+        "sound like a real Bollywood-trained voiceover artist."
+    )
+
+def _tts_voice_for(language: str) -> str:
+    lang = (language or "hindi").lower()
+    # gpt-4o-mini-tts supports these voices; picks best for each language mood
+    if lang == "urdu": return "shimmer"        # soft, expressive
+    if lang == "english": return "sage"        # warm neutral premium
+    return "coral"                             # warm feminine, best for Hindi
+
+def _annotate_script_for_tts(text: str) -> str:
+    """Insert natural pause markers that gpt-4o-mini-tts respects (via ellipsis/commas)."""
+    t = (text or "").strip()
+    if not t:
+        return t
+    # Turn double newlines into strong pauses, single line into medium pause
+    t = t.replace("\n\n", "... ").replace("\n", ", ")
+    # After sentence enders, add a light breath ellipsis if not already
+    for punct in [". ", "! ", "? "]:
+        t = t.replace(punct, punct.strip() + "... ")
+    return t
+
+def _tts_direct_openai(text: str, voice: str, instructions: str, model: str = "gpt-4o-mini-tts") -> Optional[bytes]:
+    """Direct call to gpt-4o-mini-tts with `instructions` parameter (natural style control)."""
+    base_url = (os.environ.get("INTEGRATION_PROXY_URL") or "https://integrations.emergentagent.com").rstrip("/") + "/llm/openai/v1"
+    headers = {"Authorization": f"Bearer {EMERGENT_LLM_KEY}", "Content-Type": "application/json"}
+    payload = {
+        "model": model,
+        "voice": voice,
+        "input": text,
+        "instructions": instructions,
+        "response_format": "mp3",
+    }
+    r = requests.post(f"{base_url}/audio/speech", headers=headers, json=payload, timeout=90)
+    if r.status_code >= 400:
+        return None
+    return r.content
+
 _tts_client: Optional[OpenAITextToSpeech] = None
 def _get_tts():
     global _tts_client
@@ -487,19 +552,24 @@ async def tts(body: TTSBody, user: dict = Depends(get_current_user)):
     if len(text) > 4000:
         text = text[:4000]
 
-    voice_map = {"hindi": "nova", "urdu": "shimmer", "english": "onyx"}
-    voice = voice_map.get(body.language.lower(), body.voice)
+    voice = _tts_voice_for(body.language)
+    instructions = _tts_natural_instructions(body.language)
+    annotated = _annotate_script_for_tts(text)
 
-    tts_client = _get_tts()
-    try:
-        audio_bytes = await tts_client.generate_speech(
-            text=text, model="tts-1", voice=voice, response_format="mp3"
-        )
-    except Exception as e:
-        logger.error(f"TTS failed: {e}")
-        raise HTTPException(502, f"Voiceover failed: {str(e)[:200]}")
+    # Try direct gpt-4o-mini-tts (has `instructions` param for natural style)
+    audio_bytes = await run_in_threadpool(_tts_direct_openai, annotated, voice, instructions, "gpt-4o-mini-tts")
 
-    # store in object storage
+    if not audio_bytes:
+        # Fallback to tts-1-hd via emergentintegrations wrapper (no instructions param)
+        try:
+            fallback_voice = voice if voice in {"alloy","ash","coral","echo","fable","nova","onyx","sage","shimmer"} else "coral"
+            audio_bytes = await _get_tts().generate_speech(
+                text=annotated, model="tts-1-hd", voice=fallback_voice, response_format="mp3", speed=0.95,
+            )
+        except Exception as e:
+            logger.error(f"TTS fallback failed: {e}")
+            raise HTTPException(502, f"Voiceover failed: {str(e)[:200]}")
+
     audio_path = f"{APP_NAME}/tts/{user['id']}/{uuid.uuid4()}.mp3"
     await run_in_threadpool(put_object, audio_path, audio_bytes, "audio/mpeg")
     return {"path": audio_path, "token": _file_token(audio_path)}
@@ -507,60 +577,71 @@ async def tts(body: TTSBody, user: dict = Depends(get_current_user)):
 # ------------------ Video generation (Sora 2 – TV ad style, on-demand) ------------------
 
 def _video_prompt_for(business_type: str, category: str, details: dict, tagline: str, price: str, shop: str, lang: str) -> str:
-    """Build a premium TV-commercial style prompt."""
+    """Build a premium TV-commercial style prompt (Manyavar / ZARA / FabIndia inspired)."""
     lang = (lang or "hindi").lower()
-    # short spoken line
     if lang == "urdu":
-        spoken = f"{shop} mein khushamdeed. {tagline or 'Naya collection aa gaya hai'}."
+        spoken = f"{shop} — {tagline or 'Naya collection'}."
     elif lang == "english":
-        spoken = f"Welcome to {shop}. {tagline or 'New collection is here'}."
+        spoken = f"{shop}. {tagline or 'New collection is here'}."
     else:
-        spoken = f"{shop} mein aapka swagat hai. {tagline or 'Naya collection aa gaya hai'}."
+        spoken = f"{shop}. {tagline or 'Naya collection aa gaya hai'}."
     if price:
-        spoken += f" {price} rupees mein."
+        spoken += f" Sirf {price}." if lang == "hindi" else f" Only {price}."
 
     bt = (business_type or "fashion").lower()
     if bt == "jewelry":
         scene = (
-            f"Premium Indian jewelry television commercial, portrait 9:16. An attractive Indian model "
-            f"elegantly wears the exact {category} jewelry piece from the reference image. Slow luxury "
-            f"camera push-in, subtle head turn, graceful hand gesture showing the jewelry. "
-            f"Dark velvet background with soft bokeh, warm luxury spotlight."
+            f"Ultra-realistic premium jewelry television commercial in 9:16 portrait. "
+            f"Attractive young Indian model (age 24-28, warm skin, elegant styled hair, subtle bridal-glow makeup) "
+            f"wears the EXACT {category} jewelry piece from the reference image. Slow luxury dolly-in camera move, "
+            f"model gracefully turns her head, gentle hand-to-neck gesture showcasing the piece, then a soft smile at camera. "
+            f"Dark velvet showroom background with warm bokeh spotlights, cinematic golden-hour lighting, "
+            f"reflections on the metal. Style: Tanishq / Malabar Gold TV commercial."
         )
     elif bt == "restaurant":
         scene = (
-            f"Premium Indian restaurant television commercial, portrait 9:16. Slow appetizing camera pan "
-            f"over the exact {details.get('dish_name', category)} dish from the reference image. Steam rising, "
-            f"garnish falling, ingredients drizzled. Warm inviting light, wooden table, brass utensils. "
-            f"At the end, an Indian chef or model smiles at the camera and speaks the tagline."
+            f"Ultra-realistic premium restaurant television commercial in 9:16 portrait. Cinematic slow overhead pan "
+            f"across the EXACT {details.get('dish_name', category)} dish from the reference image on a beautifully styled table "
+            f"(brass thali or wooden board, fresh garnish, drizzle of sauce, gentle steam). Camera slowly pushes in on the dish. "
+            f"Then cut to a warm Indian chef or model smiling at camera. Golden-hour window light, shallow depth of field, "
+            f"appetizing colors. Style: Zomato / Swiggy premium restaurant ad."
         )
     elif bt == "bookstore":
         scene = (
-            f"Premium Indian book store television commercial, portrait 9:16. Slow cinematic push-in on "
-            f"the exact book from the reference image. Warm reading lamp, wooden shelf, cup of chai. "
-            f"An Indian model gently picks up the book, opens a page, then looks at camera and speaks the tagline."
+            f"Ultra-realistic premium book store television commercial in 9:16 portrait. "
+            f"Cinematic slow push-in on the EXACT book from the reference image resting on a warm wooden table with "
+            f"a reading lamp, cup of chai, and blurred bookshelves behind. A young Indian model in casual smart attire "
+            f"gently picks up the book, flips a page, then looks at camera with a warm inviting smile. "
+            f"Golden warm lighting, filmic depth of field. Style: Amazon Kindle / Crossword premium ad."
         )
     elif bt == "general":
         scene = (
-            f"Premium product television commercial, portrait 9:16. Slow luxury 360-style rotation and push-in "
-            f"on the exact product from the reference image. Clean studio lighting, subtle shadow. "
-            f"An Indian model presents the product with a warm smile and speaks the tagline."
+            f"Ultra-realistic premium product television commercial in 9:16 portrait. "
+            f"Cinematic slow 3D-style rotation and push-in on the EXACT product from the reference image on a clean "
+            f"minimalist podium. Subtle spotlight, soft ambient reflection. A young Indian presenter appears mid-frame, "
+            f"presents the product elegantly, and smiles at camera. Style: Apple / Boat / Nothing product commercial."
         )
     else:  # fashion
         scene = (
-            f"Premium Indian fashion television commercial, portrait 9:16. A young Indian model wears the "
-            f"EXACT same {category} garment from the reference image. Natural walking motion, subtle twirl, "
-            f"warm friendly smile, graceful head turn towards the camera. Modern studio with soft gradient "
-            f"background, cinematic lighting, magazine-quality DSLR aesthetic."
+            f"Ultra-realistic premium Indian fashion TELEVISION COMMERCIAL in 9:16 portrait, styled like a "
+            f"Manyavar / FabIndia / ZARA India ad. A young Indian model (age 22-28, warm skin, natural fresh makeup, "
+            f"confident poise) wears the EXACT same {category} garment from the reference image. "
+            f"Opening: slow cinematic dolly-in as the model walks two steps forward on a premium showroom runway. "
+            f"Middle: subtle graceful pose change, slight twirl, then a warm confident smile at camera. "
+            f"End: hero hold with slight camera pull-back. Premium clothing showroom background with soft blurred "
+            f"chandeliers and mannequins, cinematic warm studio lighting, magazine-quality DSLR aesthetic, "
+            f"vibrant realistic fabric movement. 24fps filmic look."
         )
 
     return (
-        f"{scene}\n"
-        f"Preserve the exact colors, patterns, textures and design from the reference image with no alterations.\n"
-        f"The model naturally speaks this short line in {lang}, with clean ad-quality audio and matching mouth movement:\n"
-        f"\"{spoken}\"\n"
-        f"No on-screen text, no subtitles, no watermark, no logo. Realistic anatomy, realistic ambient sound, "
-        f"cinematic premium TV-ad finish, strong final product hold."
+        f"{scene}\n\n"
+        f"CRITICAL PRESERVATION: Preserve the EXACT colors, patterns, prints, textures, embroidery, and cut of the "
+        f"reference item with ZERO alterations. No color shift, no design change. Model's ethnicity is unmistakably Indian.\n\n"
+        f"AUDIO: The model naturally speaks this short line in {lang}, matching lip movement, warm confident TV-anchor tone, "
+        f"with subtle natural breathing:\n"
+        f"\"{spoken}\"\n\n"
+        f"NO on-screen text, NO subtitles, NO watermark, NO logo. Realistic anatomy, realistic ambient room tone, "
+        f"cinematic premium TV-commercial finish, strong final product hero-hold. 12 seconds total."
     )
 
 def _sora_generate(prompt: str, image_path: str, size: str = "720x1280", duration: int = 4, max_wait: int = 600) -> Optional[bytes]:
@@ -706,8 +787,8 @@ async def start_video_job(ad_id: str, user: dict = Depends(get_current_user)):
     }
     await db.video_jobs.insert_one(job.copy())
 
-    # Kick off background task (fire and forget)
-    asyncio.create_task(_run_video_job(job["id"], ad_id, user["id"], img_bytes, img_ct or "image/jpeg", prompt, "sora-2", 4))
+    # Kick off background task (fire and forget) — 12 seconds premium TV ad
+    asyncio.create_task(_run_video_job(job["id"], ad_id, user["id"], img_bytes, img_ct or "image/jpeg", prompt, "sora-2", 12))
 
     return {"job": job}
 

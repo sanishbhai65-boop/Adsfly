@@ -193,7 +193,7 @@ export default function AdResultScreen() {
                 <>
                   <ActivityIndicator color="#fff" />
                   <View>
-                    <Text style={styles.videoCtaTxt}>Video ban raha hai... 60-120 sec</Text>
+                    <Text style={styles.videoCtaTxt}>Video ban raha hai... 90-180 sec</Text>
                     <Text style={styles.videoCtaSub}>Aap intezaar karein ya baad mein dekhein</Text>
                   </View>
                 </>
@@ -202,7 +202,7 @@ export default function AdResultScreen() {
                   <Ionicons name="film" size={26} color="#fff" />
                   <View>
                     <Text style={styles.videoCtaTxt}>Video Banao (TV Ad Style)</Text>
-                    <Text style={styles.videoCtaSub}>Sora 2 · Indian model bolta hua · 4 sec</Text>
+                    <Text style={styles.videoCtaSub}>Sora 2 · 12 sec · Manyavar-style TV ad</Text>
                   </View>
                 </>
               )}

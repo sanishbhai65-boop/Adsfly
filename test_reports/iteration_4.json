@@ -1,0 +1,72 @@
+{
+  "summary": "Iteration 4 backend-only testing of (1) new TTS pipeline switched to gpt-4o-mini-tts with `instructions` param and (2) premium 12-second TV-commercial video prompt refactor. Created /app/backend/tests/test_iter4_tts_and_video_prompts.py with 12 new tests: 6 for TTS (hindi/urdu/english real audio + empty/401/5000-char truncation) and 6 for _video_prompt_for regression (fashion/jewelry/restaurant/bookstore/general/urdu voice line). All 12 new tests PASS on first run. Real TTS was exercised 4 times (~$0.001 each — well within budget). Full regression suite: 59 passed / 3 skipped / 1 xfailed / 0 failed — improvement over iter3 (had 1 flaky failure). Zero new Sora 2 calls triggered. Verified: (a) POST /api/tts for hindi/urdu/english returns mp3 signed path, downloadable via /api/files/{path}?token= and each file is >50KB with valid MP3 signature (ID3 or 0xFFFB/F3/F2 frame sync). (b) Empty text → 400. (c) Missing auth → 401. (d) 5000-char text is truncated server-side (server.py:552 -> text[:4000]) and still returns 200 mp3 — no 502. (e) _video_prompt_for outputs non-empty prompts (>200 chars) containing '12 seconds', '9:16', preservation clause, spoken shop_name, and the correct style keyword per business type (Manyavar, Tanishq, Zomato/Swiggy, Kindle/Crossword, Apple/Boat/Nothing). (f) Regression on all existing endpoints (auth, upload, files, ads/generate, transcribe, tts, subscription, video-jobs, dedup, cross-user isolation) — all pass. TTS still uses `_tts_direct_openai` primary path with a wrapper fallback; both were code-reviewed but only the direct path was exercised in tests (all 4 real TTS calls succeeded via direct path).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/tts",
+        "issue": "Server truncates text to 4000 chars silently. Consider returning a header or field like {'truncated': true} so mobile clients can warn the user."
+      },
+      {
+        "endpoint": "POST /api/tts",
+        "issue": "TTS fallback path (server.py:562-571) calls `_get_tts().generate_speech(...)` which uses OpenAITextToSpeech wrapper — the wrapper does NOT support the `instructions` param, so if the primary direct call fails, the fallback loses the natural-voice styling. Acceptable trade-off but users may notice a robotic sound only during upstream degradation. Consider logging a warning header when fallback is used."
+      },
+      {
+        "endpoint": "_video_prompt_for (server.py:579)",
+        "issue": "For lang='urdu' with a price, spoken line becomes 'Shop — Naya collection. Only 999.' The word 'Only' is English inside an Urdu voiceover instruction — this may make Sora produce mixed-language audio. Consider 'Sirf {price} rupees' for urdu too, or Urdu-native 'صرف {price} روپے'."
+      },
+      {
+        "endpoint": "server.py:512 _annotate_script_for_tts",
+        "issue": "Punctuation annotation runs sequentially: after adding '...' behind '. ', the next iteration for '! ' operates on the already-annotated string. Idempotent in practice, but a comment or single-pass regex would be clearer."
+      },
+      {
+        "endpoint": "Object storage PUT (all writes)",
+        "issue": "Carried from iter2/iter3: put_object() only retries on 503. Adding a single retry on any 5xx would eliminate transient objstore flakes (not observed this run but still a latent risk)."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iter4_tts_and_video_prompts.py",
+    "/app/backend/tests/test_video.py",
+    "/app/backend/tests/test_backend.py",
+    "/app/backend/tests/test_business_types.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iter4_results.xml",
+    "/app/test_reports/pytest/iter4_full.xml"
+  ],
+  "action_items": [
+    "(Optional) Include 'Sirf ... rupees' for urdu spoken line in _video_prompt_for; currently mixes English 'Only' into a non-English voiceover.",
+    "(Optional) Return a `truncated: true` field when POST /api/tts receives >4000-char text so the UI can flag it.",
+    "(Optional, carried) put_object() should retry once on any 5xx from Emergent objstore to eliminate the transient-500 class of flakes.",
+    "(Nice-to-have) Log a warning header when TTS falls back to tts-1-hd (fallback loses natural-voice `instructions` styling).",
+    "(Nice-to-have) FastAPI on_event startup/shutdown handlers are deprecated — migrate to lifespan handlers."
+  ],
+  "critical_code_review_comments": [
+    "server.py:475-503 _tts_natural_instructions — well-scoped per-language voice-style instructions; passes to gpt-4o-mini-tts via `instructions` param. Real audio confirmed with valid MP3 headers for all three languages.",
+    "server.py:505-510 _tts_voice_for — sensible per-language voice mapping (hindi→coral, urdu→shimmer, english→sage).",
+    "server.py:524-538 _tts_direct_openai — clean direct POST to <PROXY>/llm/openai/v1/audio/speech with Bearer + `instructions`. Returns None on 4xx/5xx, letting caller trigger wrapper fallback. Good separation.",
+    "server.py:547-575 POST /api/tts — empty-text 400, 4000-char truncation, direct-then-fallback pattern, stores to obj-storage under user's uuid path, returns short signed token. Solid.",
+    "server.py:579-645 _video_prompt_for — comprehensive per-business scene, explicit preservation clause, AUDIO block matches lip-sync + language, ends with '12 seconds total'. Regression-tested via direct import.",
+    "server.py:791 _run_video_job now uses duration=12 (up from 4). Consistent with 12-second premium TV-ad requirement.",
+    "server.py:519-522 _annotate_script_for_tts — sequential replaces work but are slightly obscure; consider a single re.sub for maintainability.",
+    "No mongo _id leaks in any response — all reads use projection {\"_id\": 0} or .copy() with local mutation. Confirmed by tests."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter4_tts_and_video_prompts.py (created — 12 tests covering all iter4 changes)"
+  ],
+  "success_rate": {
+    "backend": "100% (59/59 executed tests passed; 3 skipped for DB-only 402/429 contract paths; 1 xfailed for legacy transcribe silent audio). Iter4-specific: 12/12 (100%).",
+    "frontend": "N/A - backend-only per review_request.testing_type"
+  },
+  "seed_data_creation": "One dynamic TEST_TT{ts} user created via /api/auth/register for TTS tests. All prior seed patterns from iter3 (TEST_V1/TEST_V2 users + ads + video_jobs) reused. Zero new Sora calls. 4 real gpt-4o-mini-tts calls made (3 languages + 1 long-text-truncation), each returning ~50-200KB MP3.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Iter4 added: (a) direct gpt-4o-mini-tts call in /api/tts with per-language `instructions` for natural voice, (b) premium 12-second TV-ad prompt in _video_prompt_for with per-business style refs (Manyavar/Tanishq/Zomato/Kindle/Apple). New test file: /app/backend/tests/test_iter4_tts_and_video_prompts.py (12 tests). Regression suite is now 63 total (59 passed + 3 skipped + 1 xfailed). To exercise the video pipeline without spending Sora credits, keep using the direct-mongo-seeding pattern in test_video.py — the real completed video job efd21043 and failed job ba737585 from earlier iterations remain in db.video_jobs. If future iterations swap TTS to a different provider, update `_tts_direct_openai` and its call site in server.py:560; the tests here don't depend on which upstream is used as long as it returns valid MP3.",
+  "rca_of_issue": "N/A — no bugs found in iter4 changes. TTS returns audio for all 3 languages with valid MP3 signatures; video prompt regression confirms all 5 business types produce the intended premium TV-ad prompt with correct style anchors and 12-second duration marker."
+}
