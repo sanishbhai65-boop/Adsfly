@@ -21,6 +21,8 @@ import requests
 # Emergent integrations
 from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 from emergentintegrations.llm.openai import OpenAITextToSpeech, OpenAISpeechToText
+import tempfile
+import asyncio
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -501,6 +503,222 @@ async def tts(body: TTSBody, user: dict = Depends(get_current_user)):
     audio_path = f"{APP_NAME}/tts/{user['id']}/{uuid.uuid4()}.mp3"
     await run_in_threadpool(put_object, audio_path, audio_bytes, "audio/mpeg")
     return {"path": audio_path, "token": _file_token(audio_path)}
+
+# ------------------ Video generation (Sora 2 – TV ad style, on-demand) ------------------
+
+def _video_prompt_for(business_type: str, category: str, details: dict, tagline: str, price: str, shop: str, lang: str) -> str:
+    """Build a premium TV-commercial style prompt."""
+    lang = (lang or "hindi").lower()
+    # short spoken line
+    if lang == "urdu":
+        spoken = f"{shop} mein khushamdeed. {tagline or 'Naya collection aa gaya hai'}."
+    elif lang == "english":
+        spoken = f"Welcome to {shop}. {tagline or 'New collection is here'}."
+    else:
+        spoken = f"{shop} mein aapka swagat hai. {tagline or 'Naya collection aa gaya hai'}."
+    if price:
+        spoken += f" {price} rupees mein."
+
+    bt = (business_type or "fashion").lower()
+    if bt == "jewelry":
+        scene = (
+            f"Premium Indian jewelry television commercial, portrait 9:16. An attractive Indian model "
+            f"elegantly wears the exact {category} jewelry piece from the reference image. Slow luxury "
+            f"camera push-in, subtle head turn, graceful hand gesture showing the jewelry. "
+            f"Dark velvet background with soft bokeh, warm luxury spotlight."
+        )
+    elif bt == "restaurant":
+        scene = (
+            f"Premium Indian restaurant television commercial, portrait 9:16. Slow appetizing camera pan "
+            f"over the exact {details.get('dish_name', category)} dish from the reference image. Steam rising, "
+            f"garnish falling, ingredients drizzled. Warm inviting light, wooden table, brass utensils. "
+            f"At the end, an Indian chef or model smiles at the camera and speaks the tagline."
+        )
+    elif bt == "bookstore":
+        scene = (
+            f"Premium Indian book store television commercial, portrait 9:16. Slow cinematic push-in on "
+            f"the exact book from the reference image. Warm reading lamp, wooden shelf, cup of chai. "
+            f"An Indian model gently picks up the book, opens a page, then looks at camera and speaks the tagline."
+        )
+    elif bt == "general":
+        scene = (
+            f"Premium product television commercial, portrait 9:16. Slow luxury 360-style rotation and push-in "
+            f"on the exact product from the reference image. Clean studio lighting, subtle shadow. "
+            f"An Indian model presents the product with a warm smile and speaks the tagline."
+        )
+    else:  # fashion
+        scene = (
+            f"Premium Indian fashion television commercial, portrait 9:16. A young Indian model wears the "
+            f"EXACT same {category} garment from the reference image. Natural walking motion, subtle twirl, "
+            f"warm friendly smile, graceful head turn towards the camera. Modern studio with soft gradient "
+            f"background, cinematic lighting, magazine-quality DSLR aesthetic."
+        )
+
+    return (
+        f"{scene}\n"
+        f"Preserve the exact colors, patterns, textures and design from the reference image with no alterations.\n"
+        f"The model naturally speaks this short line in {lang}, with clean ad-quality audio and matching mouth movement:\n"
+        f"\"{spoken}\"\n"
+        f"No on-screen text, no subtitles, no watermark, no logo. Realistic anatomy, realistic ambient sound, "
+        f"cinematic premium TV-ad finish, strong final product hold."
+    )
+
+def _sora_generate(prompt: str, image_path: str, size: str = "720x1280", duration: int = 4, max_wait: int = 600) -> Optional[bytes]:
+    """Direct multipart call to the Emergent-proxied Sora Videos API.
+    Uses `input_reference` (correct field per current OpenAI Videos API)."""
+    base_url = (os.environ.get("INTEGRATION_PROXY_URL") or "https://integrations.emergentagent.com").rstrip("/") + "/llm/openai/v1"
+    headers = {"Authorization": f"Bearer {EMERGENT_LLM_KEY}"}
+    # 1) Create video
+    with open(image_path, "rb") as f:
+        files = {"input_reference": (os.path.basename(image_path), f.read(), "image/jpeg")}
+    data = {"model": "sora-2", "prompt": prompt, "size": size, "seconds": str(duration)}
+    r = requests.post(f"{base_url}/videos", headers=headers, data=data, files={"input_reference": files["input_reference"]}, timeout=60)
+    if r.status_code >= 400:
+        raise RuntimeError(f"Sora create failed ({r.status_code}): {r.text[:400]}")
+    op_id = r.json().get("id")
+    if not op_id:
+        raise RuntimeError(f"No operation id in response: {r.text[:300]}")
+
+    # 2) Poll for completion
+    import time
+    start = time.time()
+    poll = 10
+    last_status = None
+    while time.time() - start < max_wait:
+        st = requests.get(f"{base_url}/videos/{op_id}", headers=headers, timeout=30)
+        if st.status_code >= 400:
+            raise RuntimeError(f"Sora status failed ({st.status_code}): {st.text[:300]}")
+        js = st.json()
+        status = js.get("status")
+        last_status = status
+        if status == "completed":
+            break
+        if status == "failed":
+            err = js.get("error") or js
+            raise RuntimeError(f"Sora job failed: {str(err)[:400]}")
+        time.sleep(poll)
+    else:
+        raise TimeoutError(f"Sora job timed out (last status: {last_status})")
+
+    # 3) Download content
+    dl = requests.get(f"{base_url}/videos/{op_id}/content", headers=headers, timeout=120)
+    if dl.status_code >= 400:
+        raise RuntimeError(f"Sora download failed ({dl.status_code}): {dl.text[:300]}")
+    return dl.content
+
+async def _run_video_job(job_id: str, ad_id: str, user_id: str, ref_bytes: bytes, ref_mime: str, prompt: str, model: str, duration: int):
+    def _sync():
+        # Resize/crop reference image to Sora's required 720x1280 portrait
+        from PIL import Image as PILImage
+        from io import BytesIO
+        target_w, target_h = 720, 1280
+        with PILImage.open(BytesIO(ref_bytes)) as img:
+            img = img.convert("RGB")
+            src_w, src_h = img.size
+            src_ratio = src_w / src_h
+            tgt_ratio = target_w / target_h
+            if src_ratio > tgt_ratio:
+                new_w = int(src_h * tgt_ratio)
+                left = (src_w - new_w) // 2
+                img = img.crop((left, 0, left + new_w, src_h))
+            else:
+                new_h = int(src_w / tgt_ratio)
+                top = (src_h - new_h) // 2
+                img = img.crop((0, top, src_w, top + new_h))
+            img = img.resize((target_w, target_h), PILImage.LANCZOS)
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            processed_bytes = buf.getvalue()
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tf:
+            tf.write(processed_bytes)
+            tmp_path = tf.name
+        try:
+            return _sora_generate(prompt=prompt, image_path=tmp_path, size="720x1280", duration=duration, max_wait=600)
+        finally:
+            try: os.unlink(tmp_path)
+            except Exception: pass
+
+    try:
+        await db.video_jobs.update_one({"id": job_id}, {"$set": {"status": "generating", "started_at": now_utc().isoformat()}})
+        video_bytes = await run_in_threadpool(_sync)
+        if not video_bytes:
+            raise RuntimeError("Sora returned empty video")
+        video_path = f"{APP_NAME}/videos/{user_id}/{uuid.uuid4()}.mp4"
+        await run_in_threadpool(put_object, video_path, video_bytes, "video/mp4")
+        # Attach to ad
+        await db.ads.update_one({"id": ad_id, "user_id": user_id}, {"$set": {"video_path": video_path}})
+        await db.video_jobs.update_one({"id": job_id}, {"$set": {
+            "status": "completed",
+            "video_path": video_path,
+            "completed_at": now_utc().isoformat(),
+        }})
+    except Exception as e:
+        logger.error(f"Video job {job_id} failed: {e}")
+        await db.video_jobs.update_one({"id": job_id}, {"$set": {
+            "status": "failed",
+            "error": str(e)[:500],
+            "completed_at": now_utc().isoformat(),
+        }})
+
+@api_router.post("/ads/{ad_id}/video")
+async def start_video_job(ad_id: str, user: dict = Depends(get_current_user)):
+    ad = await db.ads.find_one({"id": ad_id, "user_id": user["id"]}, {"_id": 0})
+    if not ad:
+        raise HTTPException(404, "Ad not found")
+    # Prevent duplicate concurrent jobs
+    existing = await db.video_jobs.find_one({"ad_id": ad_id, "status": {"$in": ["queued", "generating"]}}, {"_id": 0})
+    if existing:
+        return {"job": existing}
+    # If already has video, return job with completed status
+    if ad.get("video_path"):
+        return {"job": {"id": str(uuid.uuid4()), "ad_id": ad_id, "status": "completed", "video_path": ad["video_path"]}}
+
+    # Check entitlement (video also consumes a credit — 1 ad slot equivalent)
+    ent = await db.entitlements.find_one({"user_id": user["id"]})
+    if not ent or ent.get("status") not in {"active", "authenticated"}:
+        raise HTTPException(402, "No active subscription. Please upgrade to make videos.")
+
+    # Load reference image (use generated_image_path so model & scene match the AI ad image)
+    ref_path = ad.get("generated_image_path")
+    if not ref_path:
+        raise HTTPException(400, "Ad has no generated image to use as reference")
+    try:
+        img_bytes, img_ct = await run_in_threadpool(get_object, ref_path)
+    except Exception as e:
+        raise HTTPException(400, f"Could not load ad image: {e}")
+
+    prompt = _video_prompt_for(
+        ad.get("business_type", "fashion"),
+        ad.get("category", ""),
+        ad.get("details", {}) or {},
+        ad.get("tagline", ""),
+        ad.get("price", ""),
+        ad.get("shop_name", user.get("shop_name", "")),
+        ad.get("voiceover_lang", "hindi"),
+    )
+    job = {
+        "id": str(uuid.uuid4()),
+        "ad_id": ad_id,
+        "user_id": user["id"],
+        "status": "queued",
+        "created_at": now_utc().isoformat(),
+    }
+    await db.video_jobs.insert_one(job.copy())
+
+    # Kick off background task (fire and forget)
+    asyncio.create_task(_run_video_job(job["id"], ad_id, user["id"], img_bytes, img_ct or "image/jpeg", prompt, "sora-2", 4))
+
+    return {"job": job}
+
+@api_router.get("/video-jobs/{job_id}")
+async def get_video_job(job_id: str, user: dict = Depends(get_current_user)):
+    job = await db.video_jobs.find_one({"id": job_id, "user_id": user["id"]}, {"_id": 0})
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if job.get("status") == "completed" and job.get("video_path"):
+        job["token"] = _file_token(job["video_path"])
+    return {"job": job}
 
 # ------------------ Subscription (MOCKED for MVP) ------------------
 

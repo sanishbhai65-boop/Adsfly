@@ -1,0 +1,67 @@
+{
+  "summary": "Iteration 3 backend testing of Sora 2 video generation endpoints. Created /app/backend/tests/test_video.py with 14 targeted tests exercising POST /api/ads/{ad_id}/video and GET /api/video-jobs/{job_id} across all auth, dedup, error, and completion paths using direct MongoDB seeding to keep AI-credit usage at ZERO real Sora calls. All 14 new video tests PASS. Full suite: 47 passed / 2 skipped / 1 xfailed / 1 flaky failure (pre-existing upstream objstore 500 flake documented in iter2). Verified: (a) 401 without auth, 404 on unknown/cross-user ad, 400 when ad has no generated_image_path, 402 when entitlement.status!=active (flipped via mongo). (b) Idempotency: when ad already has video_path, endpoint returns {status:completed, video_path:...} WITHOUT scheduling Sora — verified by seeding ad.video_path. (c) Dedup: seeded a video_jobs record with status=generating for an ad; POST returns the SAME job id (not a new one). (d) GET /api/video-jobs on a seeded completed job returns `token` (32-char signed) and video_path — signed-token download flow works via GET /api/files/{path}?token=. (e) Cross-user isolation: user_v2 cannot fetch user_v1's job (404). (f) Regression: pre-existing FAILED job (ba737585 — 'Sora returned empty video' before the wrapper fix) IS still queryable via GET /video-jobs and returns status=failed with error field; also verified via a freshly-seeded failed job in the test. (g) GET /api/ads includes video_path when set. (h) No mongo _id leak in ANY new endpoint response. (i) Regression pass on existing endpoints (auth register/login/me, upload, files, ads/generate for fashion+jewelry+restaurant+bookstore+general, transcribe with silent WAV, tts, subscription, mock-subscribe) — all still work. NO fresh Sora 2 call triggered by this test run (credit budget respected). One legacy test failed with 500 upstream (Emergent objstore PUT flake), which is the SAME transient issue flagged in iter2 minor_issues — not caused by iter3 changes.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/ads/{ad_id}/video",
+        "issue": "The ORDER of checks in start_video_job is: (1) ad lookup, (2) dedup existing in-progress job, (3) short-circuit if ad.video_path set, (4) entitlement check, (5) ref-image check. This means a client with an EXPIRED subscription can still 'consume' a duplicate-return (200 with existing job) or a completed-ad short-circuit (200 with existing video_path) instead of being told they need to pay. Not a security issue (they only see their own data) but the 402 gate is bypassable for these two branches. Consider moving the entitlement check earlier if that is undesired."
+      },
+      {
+        "endpoint": "POST /api/ads/{ad_id}/video",
+        "issue": "Duplicate `files=` binding in _sora_generate at server.py:575 — data is built via `files = {'input_reference': (...)}` then passed as `files={'input_reference': files['input_reference']}`. Works but the intermediate dict is redundant. Cosmetic."
+      },
+      {
+        "endpoint": "GET /api/files/{path}?token=...",
+        "issue": "For video MP4s served via signed token, Cache-Control is set to 'public, max-age=86400' (same as images). Since these are per-user private assets behind an unguessable token, public caching by intermediaries could be a subtle leak. Consider 'private, max-age=86400' for consistency with typical CDN semantics."
+      },
+      {
+        "endpoint": "Object storage PUT (all endpoints that write to it)",
+        "issue": "Recurrence of the iter2-flagged transient 500 from https://integrations.emergentagent.com/objstore/api/v1/storage/objects/... during a bulk parallel test run (broke test_legacy_single_product_image_path_still_works). put_object() only retries on 503; a single retry on 5xx would remove this class of flake. Same recommendation as iter2."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_video.py",
+    "/app/backend/tests/test_backend.py",
+    "/app/backend/tests/test_business_types.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iter3_video.xml",
+    "/app/test_reports/pytest/iter3_full.xml"
+  ],
+  "action_items": [
+    "(Optional) Consider moving entitlement check ABOVE the dedup and already-has-video short-circuit in POST /api/ads/{ad_id}/video, so expired users can't silently retrieve prior video state via the video endpoint. Low priority — no data leak, only UX/paywall consistency.",
+    "(Optional) Simplify _sora_generate multipart construction — currently builds intermediate `files` dict and then passes `files={'input_reference': files['input_reference']}` to requests.post. Cosmetic cleanup.",
+    "(Optional, carried from iter2) Add a single-retry-on-5xx to put_object() to eliminate flaky test failures caused by transient Emergent objstore 500s.",
+    "(Nice-to-have) Consider a background cleanup for stale video_jobs stuck in 'generating' state (currently one such stale job exists in the DB from an earlier run: 09b85609-…).",
+    "(Nice-to-have) Set Cache-Control to 'private' when serving MP4s to be safe against intermediate caches, since these are user-private assets guarded only by an unguessable signed token."
+  ],
+  "critical_code_review_comments": [
+    "server.py:664-712 start_video_job — clean, but 402 gate is after dedup/short-circuit branches (see minor issue #1).",
+    "server.py:670 dedup query correctly filters by ad_id + status IN ['queued','generating'] and returns the existing job as-is. Verified the same job.id is returned on second call in <1s.",
+    "server.py:714-721 get_video_job — cross-user isolation is enforced via query filter {id, user_id}, so v2 cannot access v1's job. Verified 404 in test.",
+    "server.py:719-720 attaches short signed `token` only when status=completed AND video_path set — good conditional. Failed jobs correctly do NOT get a token.",
+    "server.py:566-607 _sora_generate — direct multipart POST to <INTEGRATION_PROXY_URL>/llm/openai/v1/videos with input_reference file field, size=720x1280, polls every 10s up to 600s, then GETs /content. Correctly replaces the stale wrapper that used 'reference_image' JSON field.",
+    "server.py:609-662 _run_video_job — resizes/center-crops reference to 720x1280 via PIL, writes to tempfile then unlinks, wraps entire flow in try/except and marks job status=failed with truncated error on any exception. Robust.",
+    "server.py:650 sets ad.video_path on successful completion → GET /api/ads returns it. Verified.",
+    "No mongo _id leaks in any new endpoint response — start_video_job seed job dict is inserted with .copy() and returned before the mongo _id is attached to the local dict. Verified via test_dedup_returns_same_running_job and test_get_completed_returns_token."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_video.py (created — 14 tests, credit-safe via direct mongo seeding)"
+  ],
+  "success_rate": {
+    "backend": "97.9% (47/48 executable tests passed; 1 flaky failure from upstream objstore 500, 2 skipped for 402/429 that require DB writes, 1 xfailed contract-only test). Video-specific: 14/14 (100%).",
+    "frontend": "N/A - backend-only per review_request.testing_type"
+  },
+  "seed_data_creation": "Dynamic TEST_V1{ts} + TEST_V2{ts} users created via /api/auth/register (with mock-subscribe for v1). Multiple ads inserted directly into db.ads via pymongo to exercise different states (with/without generated_image_path, with/without video_path). Multiple video_jobs records inserted directly into db.video_jobs (statuses: queued, generating, completed, failed). One small fake MP4 blob uploaded via /api/upload to test signed-token download path. ZERO real Sora 2 generations triggered by this test run. Cleanup fixture removes all TEST_V* users, ads, video_jobs, entitlements at module teardown.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Iteration 3 introduces Sora 2 video endpoints. For future testing keep credit usage low by direct mongo seeding (see test_video.py pattern). The real completed video job (efd21043-c3d5-4c7f-86ca-591c53c881b3, user dbc07369-…) and real failed job (ba737585-…) remain in db.video_jobs from manual verification — they are safe to leave. There is also one stale 'generating' job (09b85609-…) which never completed; consider cleaning up. If future iterations add entitlement-check-first ordering, ONE test (test_returns_completed_when_video_path_set) and ONE (test_dedup_returns_same_running_job) may start returning 402 for expired users — update accordingly. All iteration-3 tests run against public URL https://clothing-ad-creator.preview.emergentagent.com. Reuse fixtures from conftest.py.",
+  "rca_of_issue": "N/A — no functional bugs found in Sora 2 video endpoints. The one failed test (test_legacy_single_product_image_path_still_works) failed due to a transient 500 from the Emergent object-storage PUT during a parallel run — this is the SAME upstream flake documented in iter2 minor_issues, not a regression from iter3 changes. Recommended mitigation (already carried from iter2): add a single retry on 5xx inside put_object()."
+}

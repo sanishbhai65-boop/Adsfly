@@ -75,11 +75,17 @@ export default function AdsScreen() {
           contentContainerStyle={{ padding: spacing.lg, paddingBottom: 40, gap: spacing.lg }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.brand} />}
           renderItem={({ item }) => (
-            <View style={styles.card} testID={`ad-card-${item.id}`}>
+            <Pressable style={styles.card} testID={`ad-card-${item.id}`} onPress={() => router.push({ pathname: "/ad-result", params: { adId: item.id, path: item.generated_image_path, tagline: item.tagline, price: item.price, shop: item.shop_name, lang: item.voiceover_lang } })}>
               {tokens[item.generated_image_path] ? (
                 <Image source={{ uri: fileUrl(item.generated_image_path, tokens[item.generated_image_path]) }} style={styles.thumb} contentFit="cover" />
               ) : (
                 <View style={[styles.thumb, { alignItems: "center", justifyContent: "center" }]}><ActivityIndicator color={colors.brand} /></View>
+              )}
+              {item.video_path && (
+                <View style={styles.videoBadge} testID={`video-badge-${item.id}`}>
+                  <Ionicons name="film" size={14} color="#fff" />
+                  <Text style={styles.videoBadgeTxt}>VIDEO</Text>
+                </View>
               )}
               <View style={styles.cardBody}>
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
@@ -96,7 +102,7 @@ export default function AdsScreen() {
                   <Text style={styles.shareTxt}>WhatsApp par Share karein</Text>
                 </Pressable>
               </View>
-            </View>
+            </Pressable>
           )}
         />
       )}
@@ -123,4 +129,6 @@ const styles = StyleSheet.create({
   cardSizes: { color: colors.muted, fontSize: font.sm },
   shareBtn: { marginTop: spacing.md, height: 56, borderRadius: radius.md, backgroundColor: colors.success, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: spacing.md },
   shareTxt: { color: "#fff", fontWeight: "800", fontSize: font.lg },
+  videoBadge: { position: "absolute", top: spacing.md, left: spacing.md, flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: "#EC4899", paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill },
+  videoBadgeTxt: { color: "#fff", fontWeight: "900", fontSize: 10, letterSpacing: 1 },
 });

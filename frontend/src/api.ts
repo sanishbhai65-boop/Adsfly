@@ -31,6 +31,7 @@ export type AdT = {
   product_image_paths?: string[];
   product_image_path: string;
   generated_image_path: string;
+  video_path?: string;
   category: string;
   details?: Record<string, string>;
   fabric?: string;
@@ -40,6 +41,18 @@ export type AdT = {
   voiceover_lang: string;
   shop_name: string;
   created_at: string;
+};
+
+export type VideoJob = {
+  id: string;
+  ad_id: string;
+  status: "queued" | "generating" | "completed" | "failed";
+  video_path?: string;
+  token?: string;
+  error?: string;
+  created_at?: string;
+  started_at?: string;
+  completed_at?: string;
 };
 
 export async function getToken(): Promise<string | null> {
@@ -111,6 +124,10 @@ export const api = {
   },
   tts: (text: string, language: string) =>
     req<{ path: string; token: string }>("POST", "/tts", { text, language }),
+  startVideo: (adId: string) =>
+    req<{ job: VideoJob }>("POST", `/ads/${adId}/video`),
+  getVideoJob: (jobId: string) =>
+    req<{ job: VideoJob }>("GET", `/video-jobs/${jobId}`),
   getSubscription: () => req<{ entitlement: Entitlement }>("GET", "/subscription"),
   mockSubscribe: () => req<{ entitlement: Entitlement; message: string }>("POST", "/subscription/mock-subscribe"),
 };

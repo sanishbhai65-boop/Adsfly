@@ -39,6 +39,7 @@
     "plugins": [
       "expo-router",
       "expo-audio",
+      "expo-video",
       [
         "expo-image-picker",
         {
@@ -54,7 +55,8 @@
           "resizeMode": "contain",
           "backgroundColor": "#6366F1"
         }
-      ]
+      ],
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true
