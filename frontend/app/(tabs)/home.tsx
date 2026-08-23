@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, Alert, ActivityIndicator, Modal, Platform } from "react-native";
+import React, { useState, useEffect, useMemo } from "react";
+import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Modal, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { Image } from "expo-image";
@@ -8,25 +8,49 @@ import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 
-import { colors, spacing, radius, font, shadow, CATEGORIES, FABRICS, SIZES } from "@/src/theme";
+import { colors, spacing, radius, font, shadow, heroGradient, SIZES, BUSINESS_TYPES, BusinessConfig, findBusiness, DetailField } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
+
+const MAX_IMAGES = 5;
+
+type UploadItem = { key: string; localUri: string; path?: string; uploading: boolean; error?: string };
 
 export default function HomeScreen() {
   const { user, entitlement, refresh } = useAuth();
   const router = useRouter();
-  const [productPath, setProductPath] = useState<string | null>(null);
-  const [productLocalUri, setProductLocalUri] = useState<string | null>(null);
+
+  // Business type: default to user's, overridable per-ad
+  const [businessKey, setBusinessKey] = useState<string>(user?.business_type || "fashion");
+  const biz = useMemo<BusinessConfig>(() => findBusiness(businessKey), [businessKey]);
+
+  const [images, setImages] = useState<UploadItem[]>([]);
   const [category, setCategory] = useState<string | null>(null);
-  const [fabric, setFabric] = useState<string | null>(null);
+  const [details, setDetails] = useState<Record<string, string>>({});
   const [sizes, setSizes] = useState<string[]>([]);
   const [tagline, setTagline] = useState("");
   const [price, setPrice] = useState("");
-  const [uploading, setUploading] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState<"cat" | "fab" | null>(null);
+  const [pickerOpen, setPickerOpen] = useState<null | { kind: "cat" | "field"; fieldKey?: string; label: string; options: string[] }>(null);
+  const [toast, setToast] = useState<{ msg: string; kind: "error" | "info" } | null>(null);
+  const [bizSwitchOpen, setBizSwitchOpen] = useState(false);
 
-  // voice command
+  // Reset fields when business changes
+  useEffect(() => {
+    setCategory(null);
+    setDetails({});
+    setSizes([]);
+  }, [businessKey]);
+
+  // Sync business type when user profile changes
+  useEffect(() => { if (user?.business_type) setBusinessKey(user.business_type); }, [user?.business_type]);
+
+  const showToast = (msg: string, kind: "error" | "info" = "error") => {
+    setToast({ msg, kind });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  // ---- Voice command (tap to toggle) ----
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recState = useAudioRecorderState(recorder);
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -36,70 +60,104 @@ export default function HomeScreen() {
       try {
         await AudioModule.requestRecordingPermissionsAsync();
         await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
-      } catch {}
+      } catch { /* likely web without recorder support */ }
     })();
   }, []);
 
-  const pickImage = async (fromCamera: boolean) => {
+  const toggleVoice = async () => {
     try {
+      if (voiceBusy) return;
+      if (recState.isRecording) {
+        setVoiceBusy(true);
+        await recorder.stop();
+        const uri = recorder.uri;
+        if (!uri) { showToast("Recording nahi mila"); setVoiceBusy(false); return; }
+        const isWebm = uri.toLowerCase().includes("webm");
+        const lang = user?.voiceover_lang || "hindi";
+        const r = await api.transcribe(uri, isWebm ? "voice.webm" : "voice.m4a", isWebm ? "audio/webm" : "audio/mp4", lang);
+        if (r.text) {
+          setTagline(prev => prev ? `${prev} ${r.text}` : r.text);
+          showToast(`Bola: "${r.text.slice(0, 40)}${r.text.length > 40 ? "…" : ""}"`, "info");
+        } else {
+          showToast("Kuch sunai nahi diya. Zor se boliye.");
+        }
+      } else {
+        try {
+          const perm = await AudioModule.requestRecordingPermissionsAsync();
+          if (!perm?.granted) { showToast("Microphone ki permission chahiye"); return; }
+        } catch {}
+        await recorder.prepareToRecordAsync();
+        recorder.record();
+      }
+    } catch (e: any) {
+      showToast(e?.message || "Voice recording nahi ho payi");
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  // ---- Image picker ----
+  const pickImages = async (fromCamera: boolean) => {
+    if (images.length >= MAX_IMAGES) { showToast(`Max ${MAX_IMAGES} photos allowed`); return; }
+    try {
+      let res;
       if (fromCamera) {
         const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) { Alert.alert("Permission", "Camera ki permission chahiye"); return; }
+        if (!perm.granted) { showToast("Camera ki permission chahiye"); return; }
+        res = await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.85 });
       } else {
         const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) { Alert.alert("Permission", "Gallery ki permission chahiye"); return; }
+        if (!perm.granted) { showToast("Gallery ki permission chahiye"); return; }
+        res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.85, allowsMultipleSelection: true, selectionLimit: MAX_IMAGES - images.length });
       }
-      const res = fromCamera
-        ? await ImagePicker.launchCameraAsync({ mediaTypes: ["images"], quality: 0.85 })
-        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.85 });
-      if (res.canceled || !res.assets?.[0]) return;
-      const asset = res.assets[0];
-      setUploading(true);
-      setProductLocalUri(asset.uri);
-      const name = asset.fileName || `product-${Date.now()}.jpg`;
-      const type = asset.mimeType || "image/jpeg";
-      const r = await api.upload(asset.uri, name, type);
-      setProductPath(r.path);
+      if (res.canceled || !res.assets?.length) return;
+      const assets = res.assets.slice(0, MAX_IMAGES - images.length);
+      const newItems: UploadItem[] = assets.map(a => ({ key: `${Date.now()}-${Math.random()}`, localUri: a.uri, uploading: true }));
+      setImages(prev => [...prev, ...newItems]);
+      // Upload each
+      for (const item of newItems) {
+        const asset = assets.find(a => a.uri === item.localUri)!;
+        const name = asset.fileName || `product-${Date.now()}.jpg`;
+        const type = asset.mimeType || "image/jpeg";
+        try {
+          const r = await api.upload(asset.uri, name, type);
+          setImages(prev => prev.map(x => x.key === item.key ? { ...x, path: r.path, uploading: false } : x));
+        } catch (e: any) {
+          setImages(prev => prev.map(x => x.key === item.key ? { ...x, uploading: false, error: e.message } : x));
+          showToast(`Upload fail: ${e.message}`);
+        }
+      }
     } catch (e: any) {
-      Alert.alert("Upload failed", e.message || "Try again");
-    } finally { setUploading(false); }
+      showToast(e.message || "Upload nahi ho paya");
+    }
   };
+
+  const removeImage = (key: string) => setImages(prev => prev.filter(x => x.key !== key));
+
+  const uploadedPaths = images.filter(i => !!i.path).map(i => i.path!);
+  const anyUploading = images.some(i => i.uploading);
+
+  const requiredFieldsFilled = biz.fields.every(f => f.optional || (details[f.key] && details[f.key].trim().length > 0));
+
+  const canGenerate = !generating && !anyUploading && uploadedPaths.length > 0 && !!category && requiredFieldsFilled;
 
   const toggleSize = (s: string) => setSizes(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]);
 
-  const canGenerate = !!productPath && !!category && !!fabric && sizes.length > 0 && !generating;
-
-  const startVoice = async () => {
-    try {
-      await recorder.prepareToRecordAsync();
-      recorder.record();
-    } catch (e: any) {
-      Alert.alert("Voice", e.message || "Recording start failed");
-    }
-  };
-  const stopVoice = async () => {
-    try {
-      setVoiceBusy(true);
-      await recorder.stop();
-      const uri = recorder.uri;
-      if (!uri) return;
-      const lang = user?.voiceover_lang || "hindi";
-      const r = await api.transcribe(uri, uri.toLowerCase().endsWith(".webm") ? "voice.webm" : "voice.m4a", uri.toLowerCase().endsWith(".webm") ? "audio/webm" : "audio/mp4", lang);
-      if (r.text) setTagline(prev => prev ? `${prev} ${r.text}` : r.text);
-    } catch (e: any) {
-      Alert.alert("Voice", e.message || "Transcription failed");
-    } finally { setVoiceBusy(false); }
-  };
-
   const generate = async () => {
-    if (!canGenerate) return;
+    if (!canGenerate) {
+      if (uploadedPaths.length === 0) showToast("Pehle product ki photo upload karein");
+      else if (!category) showToast("Category chunein");
+      else if (!requiredFieldsFilled) showToast("Sab zaroori fields bharein");
+      return;
+    }
     try {
       setGenerating(true);
       const r = await api.generateAd({
-        product_image_path: productPath!,
+        product_image_paths: uploadedPaths,
+        business_type: businessKey,
         category: category!,
-        fabric: fabric!,
-        sizes,
+        details,
+        sizes: biz.showSizes ? sizes : [],
         tagline: tagline.trim() || undefined,
         price: price.trim() || undefined,
         voiceover_lang: user?.voiceover_lang || "hindi",
@@ -107,9 +165,9 @@ export default function HomeScreen() {
       await refresh();
       router.push({ pathname: "/ad-result", params: { adId: r.ad.id, path: r.ad.generated_image_path, tagline: r.ad.tagline, price: r.ad.price, shop: r.ad.shop_name, lang: r.ad.voiceover_lang } });
       // Reset form
-      setProductPath(null); setProductLocalUri(null); setCategory(null); setFabric(null); setSizes([]); setTagline(""); setPrice("");
+      setImages([]); setCategory(null); setDetails({}); setSizes([]); setTagline(""); setPrice("");
     } catch (e: any) {
-      Alert.alert("Ad Banane Mein Error", e.message || "Try again");
+      showToast(e.message || "Ad banane mein error");
     } finally { setGenerating(false); }
   };
 
@@ -129,155 +187,180 @@ export default function HomeScreen() {
         </Pressable>
       </View>
 
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 140 }} showsVerticalScrollIndicator={false}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 160 }} showsVerticalScrollIndicator={false}>
         {/* Hero */}
-        <LinearGradient colors={[colors.brand, colors.brandSecondary]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
+        <LinearGradient colors={heroGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.heroKicker}>NAYA AD BANAO</Text>
-            <Text style={styles.heroTitle}>AI Model{"\n"}Ready in 30s</Text>
-            <Text style={styles.heroSub}>Kapde ki photo do, hum professional{"\n"}Indian model ki ad bana denge</Text>
+            <Text style={styles.heroKicker}>AI STUDIO</Text>
+            <Text style={styles.heroTitle}>Naya Ad{"\n"}Banao ✨</Text>
+            <Text style={styles.heroSub}>Product ki photo do,{"\n"}30 second mein ad ready</Text>
           </View>
           <View style={styles.heroBadge}><Ionicons name="sparkles" size={28} color={colors.brand} /></View>
         </LinearGradient>
 
+        {/* Business Type Switcher */}
+        <Pressable testID="biz-switch" onPress={() => setBizSwitchOpen(true)} style={styles.bizBar}>
+          <View style={[styles.bizIconWrap, { backgroundColor: biz.color + "22" }]}>
+            <Ionicons name={biz.icon as any} size={22} color={biz.color} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.bizBarKicker}>BUSINESS TYPE</Text>
+            <Text style={styles.bizBarTitle}>{biz.labelHindi}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={22} color={colors.muted} />
+        </Pressable>
+
         {/* Voice Command */}
         <Pressable
           testID="voice-command-btn"
-          onPressIn={startVoice}
-          onPressOut={stopVoice}
+          onPress={toggleVoice}
           style={[styles.voiceCard, recState.isRecording && styles.voiceCardRecording]}
         >
           <View style={[styles.voiceMic, recState.isRecording && { backgroundColor: colors.error }]}>
-            {voiceBusy ? <ActivityIndicator color="#fff" /> : <Ionicons name={recState.isRecording ? "mic" : "mic-outline"} size={30} color="#fff" />}
+            {voiceBusy ? <ActivityIndicator color="#fff" /> : <Ionicons name={recState.isRecording ? "square" : "mic"} size={26} color="#fff" />}
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.voiceTitle}>{recState.isRecording ? "Bolo, sun raha hoon..." : "Bol ke Banayein"}</Text>
-            <Text style={styles.voiceSub}>{recState.isRecording ? "Chhod dein jab ho jaaye" : "Dabaye rakhein aur bolein tagline"}</Text>
+            <Text style={styles.voiceTitle}>{recState.isRecording ? "🔴 Recording... Tap to Stop" : "Bol ke Banayein (Voice)"}</Text>
+            <Text style={styles.voiceSub}>{recState.isRecording ? "Bolein tagline / offer" : "Tap karke bolo, hum tagline bhar denge"}</Text>
           </View>
         </Pressable>
 
-        {/* Upload */}
-        <Text style={styles.sectionLabel}>STEP 1 · Kapde ki Photo</Text>
-        {productLocalUri ? (
-          <View style={styles.uploadedWrap}>
-            <Image source={{ uri: productLocalUri }} style={styles.uploadedImg} contentFit="cover" />
-            {uploading ? (
-              <View style={styles.uploadOverlay}><ActivityIndicator color="#fff" size="large" /><Text style={styles.uploadOverlayTxt}>Upload ho raha hai…</Text></View>
-            ) : (
-              <Pressable testID="change-photo-btn" onPress={() => { setProductPath(null); setProductLocalUri(null); }} style={styles.changeBtn}>
-                <Ionicons name="refresh" size={18} color="#fff" />
-                <Text style={styles.changeBtnTxt}>Change Photo</Text>
+        {/* STEP 1: Photos */}
+        <Text style={styles.sectionLabel}>STEP 1 · Product ki Photos ({images.length}/{MAX_IMAGES})</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.imgRow}>
+          {images.map(img => (
+            <View key={img.key} style={styles.imgTile}>
+              <Image source={{ uri: img.localUri }} style={styles.imgTileImg} contentFit="cover" />
+              {img.uploading && (
+                <View style={styles.imgOverlay}><ActivityIndicator color="#fff" /></View>
+              )}
+              {img.error && (
+                <View style={[styles.imgOverlay, { backgroundColor: "#EF4444BB" }]}><Ionicons name="warning" color="#fff" size={22} /></View>
+              )}
+              <Pressable testID={`remove-img-${img.key}`} onPress={() => removeImage(img.key)} style={styles.imgClose}>
+                <Ionicons name="close" size={16} color="#fff" />
               </Pressable>
+            </View>
+          ))}
+          {images.length < MAX_IMAGES && (
+            <>
+              <Pressable testID="pick-camera-btn" onPress={() => pickImages(true)} style={styles.addTile}>
+                <Ionicons name="camera" size={30} color={colors.brand} />
+                <Text style={styles.addTileTxt}>Camera</Text>
+              </Pressable>
+              <Pressable testID="pick-gallery-btn" onPress={() => pickImages(false)} style={styles.addTile}>
+                <Ionicons name="images" size={30} color={colors.brand} />
+                <Text style={styles.addTileTxt}>Gallery</Text>
+              </Pressable>
+            </>
+          )}
+        </ScrollView>
+        <Text style={styles.helperTxt}>Pehli photo AI reference banegi. Baaki photos gallery mein rakhi jayengi.</Text>
+
+        {/* STEP 2: Category */}
+        <Text style={styles.sectionLabel}>STEP 2 · {biz.label} — Category</Text>
+        <Pressable testID="category-picker" onPress={() => setPickerOpen({ kind: "cat", label: `${biz.labelHindi} — Category`, options: biz.categories })} style={styles.select}>
+          <Ionicons name={biz.icon as any} size={22} color={biz.color} />
+          <Text style={[styles.selectTxt, !category && { color: "#9CA3AF" }]}>{category || "Category chunein"}</Text>
+          <Ionicons name="chevron-down" size={22} color={colors.muted} />
+        </Pressable>
+
+        {/* Dynamic Fields */}
+        <Text style={styles.sectionLabel}>STEP 3 · Details</Text>
+        {biz.fields.map((f: DetailField) => (
+          <View key={f.key} style={{ marginBottom: spacing.md }}>
+            <Text style={styles.fieldLabel}>{f.label}</Text>
+            {f.type === "select" && f.options ? (
+              <Pressable
+                testID={`field-${f.key}`}
+                onPress={() => setPickerOpen({ kind: "field", fieldKey: f.key, label: f.label, options: f.options! })}
+                style={styles.select}
+              >
+                <Ionicons name="list" size={20} color={biz.color} />
+                <Text style={[styles.selectTxt, !details[f.key] && { color: "#9CA3AF" }]}>{details[f.key] || `${f.label} chunein`}</Text>
+                <Ionicons name="chevron-down" size={20} color={colors.muted} />
+              </Pressable>
+            ) : (
+              <View style={styles.textInputWrap}>
+                <Ionicons name="create-outline" size={20} color={biz.color} />
+                <TextInput
+                  testID={`field-${f.key}`}
+                  value={details[f.key] || ""}
+                  onChangeText={t => setDetails(prev => ({ ...prev, [f.key]: t }))}
+                  placeholder={f.placeholder || f.label}
+                  placeholderTextColor="#9CA3AF"
+                  style={styles.textInput}
+                />
+              </View>
             )}
           </View>
-        ) : (
-          <View style={styles.uploadRow}>
-            <Pressable testID="pick-camera-btn" onPress={() => pickImage(true)} style={styles.uploadBtn}>
-              <Ionicons name="camera" size={32} color={colors.brand} />
-              <Text style={styles.uploadBtnTxt}>Camera</Text>
-            </Pressable>
-            <Pressable testID="pick-gallery-btn" onPress={() => pickImage(false)} style={styles.uploadBtn}>
-              <Ionicons name="images" size={32} color={colors.brand} />
-              <Text style={styles.uploadBtnTxt}>Gallery</Text>
-            </Pressable>
-          </View>
+        ))}
+
+        {/* Sizes (only fashion) */}
+        {biz.showSizes && (
+          <>
+            <Text style={styles.sectionLabel}>STEP 4 · Available Sizes</Text>
+            <View style={styles.sizesWrap}>
+              {SIZES.map(s => {
+                const active = sizes.includes(s);
+                return (
+                  <Pressable key={s} testID={`size-chip-${s}`} onPress={() => toggleSize(s)} style={[styles.sizeChip, active && styles.sizeChipActive]}>
+                    <Text style={[styles.sizeChipTxt, active && styles.sizeChipTxtActive]}>{s}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
         )}
 
-        {/* Category */}
-        <Text style={styles.sectionLabel}>STEP 2 · Category (Zaroori)</Text>
-        <Pressable testID="category-picker" onPress={() => setPickerOpen("cat")} style={styles.select}>
-          <Ionicons name="shirt" size={22} color={colors.brand} />
-          <Text style={[styles.selectTxt, !category && { color: "#B0AB9C" }]}>{category || "Category chunein"}</Text>
-          <Ionicons name="chevron-down" size={22} color={colors.muted} />
-        </Pressable>
-
-        {/* Fabric */}
-        <Text style={styles.sectionLabel}>STEP 3 · Fabric</Text>
-        <Pressable testID="fabric-picker" onPress={() => setPickerOpen("fab")} style={styles.select}>
-          <Ionicons name="cellular" size={22} color={colors.brand} />
-          <Text style={[styles.selectTxt, !fabric && { color: "#B0AB9C" }]}>{fabric || "Kapde ka fabric chunein"}</Text>
-          <Ionicons name="chevron-down" size={22} color={colors.muted} />
-        </Pressable>
-
-        {/* Sizes */}
-        <Text style={styles.sectionLabel}>STEP 4 · Kaun se Size Available Hai?</Text>
-        <View style={styles.sizesWrap}>
-          {SIZES.map(s => {
-            const active = sizes.includes(s);
-            return (
-              <Pressable
-                key={s}
-                testID={`size-chip-${s}`}
-                onPress={() => toggleSize(s)}
-                style={[styles.sizeChip, active && styles.sizeChipActive]}
-              >
-                <Text style={[styles.sizeChipTxt, active && styles.sizeChipTxtActive]}>{s}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
         {/* Tagline & Price */}
-        <Text style={styles.sectionLabel}>STEP 5 · Tagline & Price (Optional)</Text>
+        <Text style={styles.sectionLabel}>STEP {biz.showSizes ? "5" : "4"} · Tagline & Price</Text>
         <View style={styles.textInputWrap}>
           <Ionicons name="megaphone-outline" size={20} color={colors.brand} />
-          <TextInput
-            testID="tagline-input"
-            value={tagline}
-            onChangeText={setTagline}
-            placeholder="Diwali Special Offer!"
-            placeholderTextColor="#B0AB9C"
-            style={styles.textInput}
-          />
+          <TextInput testID="tagline-input" value={tagline} onChangeText={setTagline} placeholder="Diwali Special Offer!" placeholderTextColor="#9CA3AF" style={styles.textInput} />
         </View>
         <View style={styles.textInputWrap}>
           <Ionicons name="pricetag-outline" size={20} color={colors.brand} />
-          <TextInput
-            testID="price-input"
-            value={price}
-            onChangeText={setPrice}
-            placeholder="₹ 999"
-            placeholderTextColor="#B0AB9C"
-            keyboardType="default"
-            style={styles.textInput}
-          />
+          <TextInput testID="price-input" value={price} onChangeText={setPrice} placeholder="₹ 999" placeholderTextColor="#9CA3AF" style={styles.textInput} />
         </View>
       </ScrollView>
 
+      {/* Toast */}
+      {toast && (
+        <View style={[styles.toast, toast.kind === "error" ? styles.toastErr : styles.toastInfo]} testID="toast">
+          <Ionicons name={toast.kind === "error" ? "alert-circle" : "checkmark-circle"} size={20} color="#fff" />
+          <Text style={styles.toastTxt}>{toast.msg}</Text>
+        </View>
+      )}
+
       {/* Sticky Bottom CTA */}
       <View style={styles.stickyBottom}>
-        <Pressable
-          testID="generate-ad-btn"
-          onPress={generate}
-          disabled={!canGenerate}
-          style={[styles.cta, !canGenerate && styles.ctaDisabled]}
-        >
-          {generating ? (
-            <>
-              <ActivityIndicator color="#fff" />
-              <Text style={styles.ctaTxt}>Ad ban raha hai...</Text>
-            </>
-          ) : (
-            <>
-              <Ionicons name="sparkles" size={24} color="#fff" />
-              <Text style={styles.ctaTxt}>Ad Banao</Text>
-            </>
-          )}
+        <Pressable testID="generate-ad-btn" onPress={generate} disabled={!canGenerate} style={styles.ctaWrap}>
+          <LinearGradient colors={canGenerate ? heroGradient : ["#CBD5E1", "#94A3B8"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.cta}>
+            {generating ? (
+              <><ActivityIndicator color="#fff" /><Text style={styles.ctaTxt}>Ad ban raha hai...</Text></>
+            ) : anyUploading ? (
+              <><ActivityIndicator color="#fff" /><Text style={styles.ctaTxt}>Upload ho raha hai...</Text></>
+            ) : (
+              <><Ionicons name="sparkles" size={24} color="#fff" /><Text style={styles.ctaTxt}>Ad Banao</Text></>
+            )}
+          </LinearGradient>
         </Pressable>
       </View>
 
-      {/* Picker Modal */}
+      {/* Options Picker */}
       <Modal transparent visible={!!pickerOpen} animationType="fade" onRequestClose={() => setPickerOpen(null)}>
         <Pressable style={styles.modalBg} onPress={() => setPickerOpen(null)}>
           <Pressable style={styles.modalCard} onPress={() => {}}>
-            <Text style={styles.modalTitle}>{pickerOpen === "cat" ? "Category chunein" : "Fabric chunein"}</Text>
+            <Text style={styles.modalTitle}>{pickerOpen?.label}</Text>
             <ScrollView style={{ maxHeight: 400 }}>
-              {(pickerOpen === "cat" ? CATEGORIES : FABRICS).map(opt => (
+              {pickerOpen?.options.map(opt => (
                 <Pressable
                   key={opt}
                   testID={`option-${opt}`}
                   onPress={() => {
-                    if (pickerOpen === "cat") setCategory(opt); else setFabric(opt);
+                    if (pickerOpen.kind === "cat") setCategory(opt);
+                    else if (pickerOpen.kind === "field" && pickerOpen.fieldKey) setDetails(prev => ({ ...prev, [pickerOpen.fieldKey!]: opt }));
                     setPickerOpen(null);
                   }}
                   style={styles.modalItem}
@@ -286,6 +369,30 @@ export default function HomeScreen() {
                 </Pressable>
               ))}
             </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Business Type Switch */}
+      <Modal transparent visible={bizSwitchOpen} animationType="fade" onRequestClose={() => setBizSwitchOpen(false)}>
+        <Pressable style={styles.modalBg} onPress={() => setBizSwitchOpen(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
+            <Text style={styles.modalTitle}>Business Type Change Karein</Text>
+            {BUSINESS_TYPES.map(b => (
+              <Pressable
+                key={b.key}
+                testID={`switch-biz-${b.key}`}
+                onPress={() => { setBusinessKey(b.key); setBizSwitchOpen(false); }}
+                style={[styles.bizRow, businessKey === b.key && { backgroundColor: b.color + "15", borderColor: b.color }]}
+              >
+                <View style={[styles.bizIconWrap, { backgroundColor: b.color + "22" }]}><Ionicons name={b.icon as any} size={22} color={b.color} /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bizRowTitle}>{b.labelHindi}</Text>
+                  <Text style={styles.bizRowSub}>{b.label}</Text>
+                </View>
+                {businessKey === b.key && <Ionicons name="checkmark-circle" size={22} color={b.color} />}
+              </Pressable>
+            ))}
           </Pressable>
         </Pressable>
       </Modal>
@@ -298,29 +405,33 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", paddingHorizontal: spacing.lg, paddingVertical: spacing.md, gap: spacing.md },
   hi: { color: colors.muted, fontSize: font.sm, fontWeight: "600" },
   shop: { color: colors.onSurface, fontSize: font.xl, fontWeight: "800" },
-  chipCounter: { flexDirection: "row", alignItems: "center", gap: spacing.xs, backgroundColor: "#FFEED8", paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.pill },
+  chipCounter: { flexDirection: "row", alignItems: "center", gap: spacing.xs, backgroundColor: "#EEF2FF", paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.pill },
   chipCounterTxt: { color: colors.brand, fontWeight: "800", fontSize: font.sm },
-  hero: { flexDirection: "row", alignItems: "center", marginHorizontal: spacing.lg, borderRadius: radius.lg, padding: spacing.xl, ...shadow.strong },
+  hero: { flexDirection: "row", alignItems: "center", marginHorizontal: spacing.lg, borderRadius: radius.xl, padding: spacing.xl, ...shadow.strong },
   heroKicker: { color: "#FFFFFFCC", fontSize: 11, fontWeight: "800", letterSpacing: 2 },
   heroTitle: { color: "#fff", fontSize: 28, fontWeight: "900", marginTop: 4, lineHeight: 30 },
   heroSub: { color: "#FFFFFFDD", fontSize: font.base, marginTop: spacing.sm, lineHeight: 18 },
   heroBadge: { width: 56, height: 56, borderRadius: 28, backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
-  voiceCard: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginHorizontal: spacing.lg, marginTop: spacing.lg, padding: spacing.lg, borderRadius: radius.lg, backgroundColor: colors.brandTertiary, ...shadow.card },
-  voiceCardRecording: { backgroundColor: "#FFDCA1" },
-  voiceMic: { width: 56, height: 56, borderRadius: 28, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center" },
+  bizBar: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginHorizontal: spacing.lg, marginTop: spacing.lg, padding: spacing.md, borderRadius: radius.lg, backgroundColor: colors.surfaceSecondary, borderWidth: 1, borderColor: colors.border },
+  bizIconWrap: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  bizBarKicker: { color: colors.muted, fontSize: 10, fontWeight: "800", letterSpacing: 1 },
+  bizBarTitle: { color: colors.onSurface, fontSize: font.lg, fontWeight: "800", marginTop: 2 },
+  voiceCard: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginHorizontal: spacing.lg, marginTop: spacing.md, padding: spacing.md, borderRadius: radius.lg, backgroundColor: "#F5F3FF", borderWidth: 1.5, borderColor: "#DDD6FE" },
+  voiceCardRecording: { backgroundColor: "#FEE2E2", borderColor: "#FCA5A5" },
+  voiceMic: { width: 52, height: 52, borderRadius: 26, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center" },
   voiceTitle: { color: colors.onSurface, fontWeight: "800", fontSize: font.lg },
-  voiceSub: { color: "#5C4A1A", fontSize: font.sm, marginTop: 2 },
+  voiceSub: { color: colors.muted, fontSize: font.sm, marginTop: 2 },
   sectionLabel: { marginHorizontal: spacing.lg, marginTop: spacing.xl, marginBottom: spacing.sm, color: colors.brand, fontSize: font.sm, fontWeight: "800", letterSpacing: 1 },
-  uploadRow: { flexDirection: "row", gap: spacing.md, marginHorizontal: spacing.lg },
-  uploadBtn: { flex: 1, height: 130, borderRadius: radius.lg, borderWidth: 2, borderColor: colors.brand, borderStyle: "dashed", backgroundColor: colors.surfaceSecondary, alignItems: "center", justifyContent: "center", gap: spacing.sm },
-  uploadBtnTxt: { color: colors.onSurface, fontWeight: "800", fontSize: font.lg },
-  uploadedWrap: { marginHorizontal: spacing.lg, height: 220, borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surfaceTertiary },
-  uploadedImg: { width: "100%", height: "100%" },
-  uploadOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "#0009", alignItems: "center", justifyContent: "center", gap: spacing.md },
-  uploadOverlayTxt: { color: "#fff", fontWeight: "700" },
-  changeBtn: { position: "absolute", right: spacing.md, bottom: spacing.md, flexDirection: "row", gap: spacing.xs, alignItems: "center", backgroundColor: "#000A", paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.pill },
-  changeBtnTxt: { color: "#fff", fontWeight: "700" },
-  select: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginHorizontal: spacing.lg, height: 60, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.lg, borderWidth: 1.5, borderColor: colors.border },
+  fieldLabel: { marginHorizontal: spacing.lg, color: colors.muted, fontSize: font.sm, fontWeight: "700", marginBottom: 4 },
+  imgRow: { paddingHorizontal: spacing.lg, gap: spacing.md, paddingVertical: spacing.xs },
+  imgTile: { width: 110, height: 130, borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surfaceTertiary, position: "relative" },
+  imgTileImg: { width: "100%", height: "100%" },
+  imgOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "#0009", alignItems: "center", justifyContent: "center" },
+  imgClose: { position: "absolute", top: 4, right: 4, width: 26, height: 26, borderRadius: 13, backgroundColor: "#000A", alignItems: "center", justifyContent: "center" },
+  addTile: { width: 110, height: 130, borderRadius: radius.lg, borderWidth: 2, borderStyle: "dashed", borderColor: colors.brand, backgroundColor: colors.surfaceSecondary, alignItems: "center", justifyContent: "center", gap: spacing.xs },
+  addTileTxt: { color: colors.onSurface, fontWeight: "800", fontSize: font.base },
+  helperTxt: { marginHorizontal: spacing.lg, marginTop: spacing.sm, color: colors.muted, fontSize: font.sm },
+  select: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginHorizontal: spacing.lg, height: 56, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.lg, borderWidth: 1.5, borderColor: colors.border },
   selectTxt: { flex: 1, fontSize: font.lg, color: colors.onSurface, fontWeight: "600" },
   sizesWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginHorizontal: spacing.lg },
   sizeChip: { paddingHorizontal: spacing.lg, height: 40, minWidth: 56, borderRadius: radius.pill, backgroundColor: colors.surfaceSecondary, borderWidth: 1.5, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
@@ -329,13 +440,20 @@ const styles = StyleSheet.create({
   sizeChipTxtActive: { color: "#fff" },
   textInputWrap: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginHorizontal: spacing.lg, marginBottom: spacing.md, height: 56, borderRadius: radius.md, backgroundColor: colors.surfaceSecondary, paddingHorizontal: spacing.lg, borderWidth: 1.5, borderColor: colors.border },
   textInput: { flex: 1, fontSize: font.lg, color: colors.onSurface },
+  toast: { position: "absolute", left: spacing.lg, right: spacing.lg, bottom: 120, flexDirection: "row", alignItems: "center", gap: spacing.sm, padding: spacing.md, borderRadius: radius.md, ...shadow.strong },
+  toastErr: { backgroundColor: colors.error },
+  toastInfo: { backgroundColor: colors.success },
+  toastTxt: { color: "#fff", fontWeight: "700", flex: 1 },
   stickyBottom: { position: "absolute", left: 0, right: 0, bottom: 0, padding: spacing.lg, paddingBottom: Platform.OS === "ios" ? 34 : spacing.lg, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
-  cta: { height: 64, borderRadius: radius.md, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: spacing.md, ...shadow.strong },
-  ctaDisabled: { opacity: 0.4 },
+  ctaWrap: { borderRadius: radius.md, overflow: "hidden", ...shadow.strong },
+  cta: { height: 64, alignItems: "center", justifyContent: "center", flexDirection: "row", gap: spacing.md },
   ctaTxt: { color: "#fff", fontSize: font.xl, fontWeight: "900" },
-  modalBg: { flex: 1, backgroundColor: "#0007", justifyContent: "flex-end" },
-  modalCard: { backgroundColor: colors.surfaceSecondary, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: spacing.xl, paddingBottom: spacing.xxxl },
+  modalBg: { flex: 1, backgroundColor: "#0009", justifyContent: "flex-end" },
+  modalCard: { backgroundColor: colors.surfaceSecondary, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: spacing.xl, paddingBottom: spacing.xxxl },
   modalTitle: { fontSize: font.xl, fontWeight: "800", marginBottom: spacing.lg, color: colors.onSurface },
   modalItem: { paddingVertical: spacing.lg, borderBottomWidth: 1, borderBottomColor: colors.divider },
   modalItemTxt: { fontSize: font.lg, color: colors.onSurface, fontWeight: "600" },
+  bizRow: { flexDirection: "row", alignItems: "center", gap: spacing.md, padding: spacing.md, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, marginBottom: spacing.sm },
+  bizRowTitle: { fontSize: font.lg, fontWeight: "800", color: colors.onSurface },
+  bizRowSub: { fontSize: font.sm, color: colors.muted, marginTop: 2 },
 });

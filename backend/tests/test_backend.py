@@ -156,7 +156,7 @@ class TestAdsGeneration:
         payload = {
             "product_image_path": uploaded_path,
             "category": "Kurta",
-            "fabric": "Cotton",
+            "details": {"fabric": "Cotton"},
             "sizes": ["M", "L"],
             "voiceover_lang": "hindi",
         }
@@ -167,6 +167,9 @@ class TestAdsGeneration:
         body = r.json()
         ad = body["ad"]
         assert ad["category"] == "Kurta"
+        # iteration 2: fabric is now under details, but legacy top-level `fabric` mirror
+        # is still populated by server for backward compat
+        assert ad["details"].get("fabric") == "Cotton"
         assert ad["fabric"] == "Cotton"
         assert ad["sizes"] == ["M", "L"]
         assert ad["generated_image_path"].startswith("dukandar-ad-maker/ads/")

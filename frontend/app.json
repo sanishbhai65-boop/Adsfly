@@ -20,7 +20,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#E85D04"
+        "backgroundColor": "#6366F1"
       },
       "edgeToEdgeEnabled": true,
       "package": "com.emergent.clothingadcreator.ruvfs9",
@@ -52,7 +52,7 @@
           "image": "./assets/images/splash-image.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#E85D04"
+          "backgroundColor": "#6366F1"
         }
       ]
     ],

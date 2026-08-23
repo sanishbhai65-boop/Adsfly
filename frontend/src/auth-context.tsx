@@ -6,7 +6,7 @@ type Ctx = {
   entitlement: Entitlement | null;
   loading: boolean;
   signIn: (phone: string) => Promise<void>;
-  signUp: (name: string, phone: string, shop_name: string) => Promise<void>;
+  signUp: (name: string, phone: string, shop_name: string, business_type?: string) => Promise<void>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
 };
@@ -44,8 +44,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await setToken(r.token);
     await refresh();
   };
-  const signUp = async (name: string, phone: string, shop_name: string) => {
-    const r = await api.register(name, phone, shop_name);
+  const signUp = async (name: string, phone: string, shop_name: string, business_type = "fashion") => {
+    const r = await api.register(name, phone, shop_name, business_type);
     await setToken(r.token);
     await refresh();
   };

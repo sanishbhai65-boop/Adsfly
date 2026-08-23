@@ -1,0 +1,55 @@
+{
+  "summary": "Iteration 2 backend regression + new business_type + multi-image tests. Extended pytest suite with /app/backend/tests/test_business_types.py (13 tests, one-shot real Nano Banana call per business type + multi-image variant). Full suite result: 34 passed, 2 skipped (402/429 paths that require direct DB writes). Confirmed: (a) POST /api/auth/register accepts and persists business_type (jewelry/restaurant/bookstore/general/fashion); default fashion when omitted; GET /api/me returns it; PUT /api/me updates it. (b) POST /api/ads/generate now accepts product_image_paths list (up to 5, ad record stores all, primary is first) AND legacy product_image_path (backward compat verified). (c) All four new business types (jewelry, restaurant, bookstore, general) hit real Nano Banana (gemini-3.1-flash-image-preview) via emergentintegrations and each returned a distinct generated_image_path with business_type + details fields preserved. (d) 400 returned when both product_image_paths and product_image_path are empty. (e) /api/transcribe now returns 200 for a silent WAV — the raw openai SDK → OpenAISpeechToText migration flagged in iteration_1 is FIXED. (f) /api/tts still working (transient object-storage 500 seen once, passed on retry). (g) GET /api/ads returns ads with business_type + details intact, no _id. Existing endpoints (login, me, upload, files, subscription, mock-subscribe) unchanged. Fixed one stale iteration-1 test that used pre-refactor top-level `fabric` field — now sends details.fabric per new contract (also asserts legacy `ad.fabric` mirror is still populated).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "PUT /api/subscription upstream: object-storage put",
+        "issue": "One-off 500 from Emergent objstore PUT during TTS test in a bulk parallel run; retry passed. Not reproducible in isolation. Likely upstream flake — no code fix needed, but consider adding a single automatic retry inside put_object() for 5xx (currently only 503 triggers key refresh)."
+      },
+      {
+        "endpoint": "POST /api/ads/generate (validation)",
+        "issue": "AdCreateBody has no upper bound at Pydantic level for product_image_paths length; the server silently truncates to 5 in code. Consider raising 400 (or Pydantic max_items=5) so client learns instead of silently dropping images 6..N."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_backend.py",
+    "/app/backend/tests/test_business_types.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iter2_full.xml",
+    "/app/test_reports/pytest/iter2_results.xml"
+  ],
+  "action_items": [
+    "(Optional) Add Pydantic max_items=5 to AdCreateBody.product_image_paths or raise 400 when >5 images sent, instead of silently truncating.",
+    "(Optional) Wrap put_object() with a single retry on 5xx (already handles 503 by key refresh) to reduce transient TTS/upload flakes.",
+    "(Nice-to-have) Add a dev-only admin endpoint or seed helper to flip entitlement.status/ads_used so 402 and 429 branches can be automated (currently skipped)."
+  ],
+  "critical_code_review_comments": [
+    "server.py _build_prompt() correctly branches per business type. Prompts use 'EXACT ... from the reference image' language to prevent Nano Banana drifting away from the uploaded product — good.",
+    "generate_ad still writes legacy fields (product_image_path, fabric) alongside new fields (product_image_paths, details) — good backward compat for older clients.",
+    "PUT /api/me allow-list now correctly includes 'business_type'; phone and id remain locked. No _id leak anywhere in tested endpoints.",
+    "STT migrated to emergentintegrations.llm.openai.OpenAISpeechToText per iteration_1 recommendation — verified working with silent WAV (200 + empty text).",
+    "Only the first image of product_image_paths is passed to Nano Banana; other images are stored on the ad record but not shown to the AI. This matches the review_request note and is by design; UI should communicate this to users if not already.",
+    "Restaurant/bookstore/general branches also use 'reference image' phrasing — jewelry test with a plain red JPEG still produced a valid image path, so the backend contract holds even when the reference is not semantically meaningful."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_business_types.py (created)",
+    "/app/backend/tests/test_backend.py (updated: TestAdsGeneration.test_generate_ad_success now sends details.fabric per new contract; also asserts legacy ad.fabric mirror is still populated)"
+  ],
+  "success_rate": {
+    "backend": "94% (34/36 executable tests passed; 2 skipped for 402/429 which require DB-level manipulation)",
+    "frontend": "N/A - backend-only run per review_request.testing_type"
+  },
+  "seed_data_creation": "Dynamic TEST_bt{ts} + TEST_dft{ts} + TEST_777{ts} + TEST_9990{ts} + TEST_8880{ts} shopkeepers created via /api/auth/register. Uploaded product JPEGs, generated ad PNGs, and TTS MP3s persisted under dukandar-ad-maker/{uploads,ads,tts}/<user_id>/ in Emergent object storage. Real Nano Banana calls consumed for this run: 6 (fashion legacy + jewelry + restaurant + bookstore + general + multi-image fashion) + 1 from iter1 test_backend regression = 7 total in this iteration.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All iteration-2 backend changes (business_type in User/Ad, product_image_paths list up to 5, per-business-type prompt builder, migrated /transcribe to OpenAISpeechToText) verified against public URL. If future iterations add >5 image validation or admin quota controls, unskip TestQuota.test_429_when_quota_exhausted and TestAdsGeneration.test_generate_requires_active_subscription_when_expired. Reuse fixtures from conftest.py (base_url, api, sample_jpeg, sample_wav). To keep AI-credit usage low, prefer targeted single-test runs when iterating on prompt tuning.",
+  "rca_of_issue": "N/A — no unresolved bugs. The transient TTS 500 in the bulk run was an upstream object-storage flake (put_object raised HTTPError 500 from integrations.emergentagent.com/objstore); reran and passed cleanly. The single legacy-test AssertionError (fabric top-level) was a stale-test issue on the iteration-1 payload contract — fixed in test_backend.py to use details.fabric and to also assert the ad.fabric legacy mirror the server writes for backward compat."
+}

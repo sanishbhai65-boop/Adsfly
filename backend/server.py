@@ -134,18 +134,21 @@ class RegisterBody(BaseModel):
     name: str
     phone: str
     shop_name: str
+    business_type: str = "fashion"  # fashion | jewelry | restaurant | bookstore | general
 
 class LoginBody(BaseModel):
     phone: str
 
 class AdCreateBody(BaseModel):
-    product_image_path: str
+    product_image_paths: List[str] = Field(default_factory=list)  # up to 5
+    product_image_path: Optional[str] = None  # legacy
+    business_type: str = "fashion"
     category: str
-    fabric: str
-    sizes: List[str]
+    details: dict = Field(default_factory=dict)  # per-business fields (fabric, metal, cuisine etc)
+    sizes: List[str] = Field(default_factory=list)  # fashion only
     tagline: Optional[str] = None
     price: Optional[str] = None
-    voiceover_lang: str = "hindi"  # hindi | urdu | english
+    voiceover_lang: str = "hindi"
 
 class TTSBody(BaseModel):
     text: str
@@ -166,6 +169,7 @@ async def register(body: RegisterBody):
         "name": body.name.strip(),
         "phone": body.phone.strip(),
         "shop_name": body.shop_name.strip(),
+        "business_type": body.business_type or "fashion",
         "voiceover_lang": "hindi",
         "created_at": now_utc().isoformat(),
     }
@@ -197,7 +201,7 @@ async def me(user: dict = Depends(get_current_user)):
 
 @api_router.put("/me")
 async def update_me(body: dict, user: dict = Depends(get_current_user)):
-    allowed = {k: v for k, v in body.items() if k in {"name", "shop_name", "voiceover_lang"}}
+    allowed = {k: v for k, v in body.items() if k in {"name", "shop_name", "voiceover_lang", "business_type"}}
     if not allowed:
         return {"user": user}
     await db.users.update_one({"id": user["id"]}, {"$set": allowed})
@@ -251,18 +255,84 @@ async def file_token(path: str, user: dict = Depends(get_current_user)):
 
 # ------------------ Ad generation ------------------
 
-def _build_prompt(category: str, fabric: str, sizes: List[str], tagline: Optional[str], shop_name: str, price: Optional[str]) -> str:
-    return (
-        f"Take the exact clothing item from the reference image (a {fabric} {category}) and create a photorealistic, "
+def _build_prompt(business_type: str, category: str, details: dict, sizes: List[str], tagline: Optional[str], shop_name: str, price: Optional[str]) -> tuple[str, str]:
+    """Return (system_message, prompt) for the given business type."""
+    bt = (business_type or "fashion").lower()
+    if bt == "jewelry":
+        metal = details.get("metal", "")
+        purity = details.get("purity", "")
+        weight = details.get("weight", "")
+        occasion = details.get("occasion", "")
+        detail_str = ", ".join([x for x in [metal, purity, f"{weight}g" if weight else "", occasion] if x])
+        sys_msg = "You are a professional luxury jewelry advertisement photographer AI."
+        prompt = (
+            f"Use the EXACT jewelry piece from the reference image (a {category}{', ' + detail_str if detail_str else ''}) "
+            f"and create a photorealistic, luxury jewelry advertisement photo featuring an attractive Indian model elegantly wearing "
+            f"or showcasing this EXACT same piece. Preserve the exact design, color, gems, engraving, and finish of the jewelry with no alterations. "
+            f"The model should be young Indian (age 22-30), warm skin tone, elegant makeup, styled hair, wearing a complementary outfit "
+            f"(saree/lehenga/gown as suitable for the piece). Studio lighting, dark velvet or soft cream background with subtle bokeh. "
+            f"Close-up or medium shot emphasizing the jewelry. Do NOT add any text, watermark, logo, or shop name in the image. "
+            f"Style: luxury magazine, high-end catalog photography, sharp focus, premium look."
+        )
+        return sys_msg, prompt
+    if bt == "restaurant":
+        dish = details.get("dish_name", category)
+        cuisine = details.get("cuisine", "")
+        veg = details.get("veg_type", "")
+        offer = details.get("offer", "")
+        sys_msg = "You are a professional food photographer AI."
+        prompt = (
+            f"Recreate the EXACT dish from the reference image ({dish}{', ' + cuisine + ' cuisine' if cuisine else ''}"
+            f"{', ' + veg if veg else ''}) as a mouth-watering, appetizing professional food photograph. "
+            f"Preserve the exact ingredients, colors, plating, garnish and presentation shown in the reference. "
+            f"Overhead or 45-degree angled shot on a beautifully styled table with authentic Indian props "
+            f"(brass thali, banana leaf, wooden board, or elegant ceramic plate as suitable). "
+            f"Warm inviting natural window light, shallow depth of field, steam rising if hot. "
+            f"Do NOT add any text, watermark, logo, or shop name in the image. "
+            f"Style: Michelin-star restaurant menu photography, magazine-quality, hyper-realistic, appetizing."
+        )
+        return sys_msg, prompt
+    if bt == "bookstore":
+        book = details.get("book_name", category)
+        author = details.get("author", "")
+        lang = details.get("language", "")
+        sys_msg = "You are a professional book cover product photographer AI."
+        prompt = (
+            f"Use the EXACT book from the reference image ({book}{' by ' + author if author else ''}"
+            f"{', ' + lang if lang else ''}) and create an aesthetic, inviting product photograph of this SAME book. "
+            f"Preserve the exact cover design, title, colors, and layout with no alterations. "
+            f"Style it in a warm, cozy reading setting: wooden table, soft yellow reading lamp, cup of chai, "
+            f"reading glasses, some blurred books in background. Warm ambient lighting, shallow depth of field. "
+            f"Angled 3D view showing the cover clearly. Do NOT add any extra text, watermark, or shop name overlay. "
+            f"Style: bookstore catalog photography, aesthetic, Instagram-worthy, warm mood."
+        )
+        return sys_msg, prompt
+    if bt == "general":
+        prod = details.get("product_name", category)
+        desc = details.get("description", "")
+        sys_msg = "You are a professional commercial product photographer AI."
+        prompt = (
+            f"Use the EXACT product from the reference image ({prod}{'. ' + desc if desc else ''}) "
+            f"and create a premium commercial product photograph. Preserve the exact shape, color, and design with no alterations. "
+            f"Clean, minimalist studio setup with soft even lighting, subtle shadow, gradient neutral background. "
+            f"Sharp focus, high resolution. Do NOT add any text, watermark, or shop name in the image. "
+            f"Style: e-commerce hero shot, Amazon/Flipkart catalog quality."
+        )
+        return sys_msg, prompt
+    # Default: fashion
+    fabric = details.get("fabric", "")
+    sys_msg = "You are a professional fashion advertisement photographer AI."
+    prompt = (
+        f"Take the exact clothing item from the reference image (a {fabric + ' ' if fabric else ''}{category}) and create a photorealistic, "
         f"professional fashion advertisement photo of an attractive Indian model wearing this EXACT SAME clothing item. "
         f"Preserve the exact color, pattern, print, texture and design of the garment shown in the reference image with no alterations. "
         f"The model should be a young Indian person (age 22-30), warm skin tone, natural friendly smile, "
-        f"standing in a well-lit modern studio with soft warm lighting and a clean pastel gradient background. "
-        f"Full body shot, sharp focus, magazine-quality fashion photography, vibrant Indian aesthetic. "
+        f"standing in a well-lit modern studio with soft lighting and a clean pastel gradient background. "
+        f"Full body shot, sharp focus, magazine-quality fashion photography, vibrant modern aesthetic. "
         f"Do NOT add any text, watermark, logo, price tag, or shop name in the image. "
-        f"Composition should have space at the bottom for text overlay to be added later. "
-        f"Style: high resolution, DSLR quality, professional fashion catalog look."
+        f"Composition should have space at the bottom for text overlay. Style: high resolution, DSLR quality, professional fashion catalog look."
     )
+    return sys_msg, prompt
 
 @api_router.post("/ads/generate")
 async def generate_ad(body: AdCreateBody, user: dict = Depends(get_current_user)):
@@ -273,20 +343,31 @@ async def generate_ad(body: AdCreateBody, user: dict = Depends(get_current_user)
     if ent.get("ads_used", 0) >= ent.get("ads_limit", 0):
         raise HTTPException(429, "Monthly ad limit reached. Please upgrade your plan.")
 
-    # Load reference product image from storage
+    # Support both legacy single path and new list
+    paths: List[str] = list(body.product_image_paths or [])
+    if body.product_image_path and body.product_image_path not in paths:
+        paths.insert(0, body.product_image_path)
+    if not paths:
+        raise HTTPException(400, "At least one product image is required")
+    if len(paths) > 5:
+        paths = paths[:5]
+
+    # Load first image as primary reference for AI
     try:
-        img_bytes, _ = await run_in_threadpool(get_object, body.product_image_path)
+        img_bytes, _ = await run_in_threadpool(get_object, paths[0])
     except Exception as e:
         raise HTTPException(400, f"Could not load product image: {e}")
 
     image_b64 = base64.b64encode(img_bytes).decode("utf-8")
 
-    prompt = _build_prompt(body.category, body.fabric, body.sizes, body.tagline, user.get("shop_name", ""), body.price)
+    business_type = (body.business_type or user.get("business_type") or "fashion").lower()
+    details = body.details or {}
+    sys_msg, prompt = _build_prompt(business_type, body.category, details, body.sizes, body.tagline, user.get("shop_name", ""), body.price)
 
     chat = LlmChat(
         api_key=EMERGENT_LLM_KEY,
         session_id=f"ad-{uuid.uuid4()}",
-        system_message="You are a professional fashion advertisement photographer AI.",
+        system_message=sys_msg,
     ).with_model("gemini", "gemini-3.1-flash-image-preview").with_params(modalities=["image", "text"])
 
     msg = UserMessage(text=prompt, file_contents=[ImageContent(image_b64)])
@@ -308,10 +389,13 @@ async def generate_ad(body: AdCreateBody, user: dict = Depends(get_current_user)
     ad = {
         "id": str(uuid.uuid4()),
         "user_id": user["id"],
-        "product_image_path": body.product_image_path,
+        "business_type": business_type,
+        "product_image_paths": paths,
+        "product_image_path": paths[0],  # legacy field
         "generated_image_path": gen_path,
         "category": body.category,
-        "fabric": body.fabric,
+        "details": details,
+        "fabric": details.get("fabric", ""),  # legacy convenience
         "sizes": body.sizes,
         "tagline": body.tagline or "",
         "price": body.price or "",

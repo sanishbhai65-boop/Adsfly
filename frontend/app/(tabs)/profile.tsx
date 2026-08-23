@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { colors, spacing, radius, font, shadow, LANGUAGES } from "@/src/theme";
+import { colors, spacing, radius, font, shadow, LANGUAGES, BUSINESS_TYPES } from "@/src/theme";
 import { useAuth } from "@/src/auth-context";
 import { api } from "@/src/api";
 import { useRouter } from "expo-router";
@@ -13,18 +13,20 @@ export default function ProfileScreen() {
   const [name, setName] = useState(user?.name || "");
   const [shop, setShop] = useState(user?.shop_name || "");
   const [lang, setLang] = useState(user?.voiceover_lang || "hindi");
+  const [businessType, setBusinessType] = useState(user?.business_type || "fashion");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setName(user?.name || "");
     setShop(user?.shop_name || "");
     setLang(user?.voiceover_lang || "hindi");
+    setBusinessType(user?.business_type || "fashion");
   }, [user]);
 
   const save = async () => {
     try {
       setSaving(true);
-      await api.updateMe({ name, shop_name: shop, voiceover_lang: lang });
+      await api.updateMe({ name, shop_name: shop, voiceover_lang: lang, business_type: businessType });
       await refresh();
       Alert.alert("Saved", "Profile updated");
     } catch (e: any) { Alert.alert("Error", e.message); }
@@ -57,6 +59,21 @@ export default function ProfileScreen() {
           <TextInput testID="profile-name" value={name} onChangeText={setName} style={styles.input} />
           <Text style={styles.lbl}>Dukaan Naam</Text>
           <TextInput testID="profile-shop" value={shop} onChangeText={setShop} style={styles.input} />
+        </View>
+
+        <Text style={styles.section}>Business Type</Text>
+        <View style={styles.bizWrap}>
+          {BUSINESS_TYPES.map(b => (
+            <Pressable
+              key={b.key}
+              testID={`profile-biz-${b.key}`}
+              onPress={() => setBusinessType(b.key)}
+              style={[styles.bizChip, businessType === b.key && { backgroundColor: b.color, borderColor: b.color }]}
+            >
+              <Ionicons name={b.icon as any} size={20} color={businessType === b.key ? "#fff" : b.color} />
+              <Text style={[styles.bizTxt, businessType === b.key && { color: "#fff" }]}>{b.labelHindi}</Text>
+            </Pressable>
+          ))}
         </View>
 
         <Text style={styles.section}>Voiceover Language</Text>
@@ -108,4 +125,7 @@ const styles = StyleSheet.create({
   ctaTxt: { color: "#fff", fontSize: font.lg, fontWeight: "800" },
   logout: { marginTop: spacing.lg, height: 52, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.error, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: spacing.sm },
   logoutTxt: { color: colors.error, fontWeight: "800", fontSize: font.lg },
+  bizWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
+  bizChip: { flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingHorizontal: spacing.md, height: 44, borderRadius: radius.pill, borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surfaceSecondary },
+  bizTxt: { fontWeight: "700", color: colors.onSurface, fontSize: font.sm },
 });

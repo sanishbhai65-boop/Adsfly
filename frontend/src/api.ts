@@ -20,16 +20,20 @@ export type UserT = {
   name: string;
   phone: string;
   shop_name: string;
+  business_type?: string;
   voiceover_lang: string;
 };
 
 export type AdT = {
   id: string;
   user_id: string;
+  business_type?: string;
+  product_image_paths?: string[];
   product_image_path: string;
   generated_image_path: string;
   category: string;
-  fabric: string;
+  details?: Record<string, string>;
+  fabric?: string;
   sizes: string[];
   tagline: string;
   price: string;
@@ -67,22 +71,34 @@ async function req<T>(method: string, path: string, body?: any, isForm = false):
 }
 
 export const api = {
-  register: (name: string, phone: string, shop_name: string) =>
-    req<{ token: string; user: UserT }>("POST", "/auth/register", { name, phone, shop_name }),
+  register: (name: string, phone: string, shop_name: string, business_type = "fashion") =>
+    req<{ token: string; user: UserT }>("POST", "/auth/register", { name, phone, shop_name, business_type }),
   login: (phone: string) =>
     req<{ token: string; user: UserT }>("POST", "/auth/login", { phone }),
   me: () => req<{ user: UserT; entitlement: Entitlement }>("GET", "/me"),
   updateMe: (body: Partial<UserT>) => req<{ user: UserT }>("PUT", "/me", body),
   upload: async (uri: string, name: string, type: string) => {
     const form = new FormData();
-    // @ts-ignore native FormData accepts { uri, name, type }
-    form.append("file", { uri, name, type });
+    // On web (Metro webpack), FormData needs a Blob. On native, {uri,name,type}.
+    if (typeof window !== "undefined" && (window as any).navigator?.product !== "ReactNative") {
+      try {
+        const resp = await fetch(uri);
+        const blob = await resp.blob();
+        form.append("file", blob, name);
+      } catch {
+        // @ts-ignore
+        form.append("file", { uri, name, type });
+      }
+    } else {
+      // @ts-ignore
+      form.append("file", { uri, name, type });
+    }
     return req<{ path: string; size: number }>("POST", "/upload", form, true);
   },
   fileToken: (path: string) => req<{ token: string }>("GET", `/file-token?path=${encodeURIComponent(path)}`),
   generateAd: (body: {
-    product_image_path: string; category: string; fabric: string;
-    sizes: string[]; tagline?: string; price?: string; voiceover_lang: string;
+    product_image_paths: string[]; business_type: string; category: string;
+    details: Record<string, string>; sizes: string[]; tagline?: string; price?: string; voiceover_lang: string;
   }) => req<{ ad: AdT; entitlement: Entitlement }>("POST", "/ads/generate", body),
   listAds: () => req<{ ads: AdT[] }>("GET", "/ads"),
   deleteAd: (id: string) => req<{ ok: boolean }>("DELETE", `/ads/${id}`),
